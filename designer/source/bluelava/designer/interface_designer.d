@@ -2855,7 +2855,7 @@ private double numberOr(const(JSONValue)* value, double fallback)
 /// One control of the preview, in the interface's reference coordinates.
 struct PreviewBox
 {
-    /// False for a hidden control the selection does not reveal; it is neither drawn nor hit.
+    /// False for a hidden control when Show hidden is off; it is neither drawn nor hit.
     bool shown;
     double x = 0;
     double y = 0;
@@ -2891,12 +2891,8 @@ struct PreviewBox
     double iconWidth = 0;
     double iconHeight = 0;
     bool centered;
-    /// Hidden in the file, shown because the selection is inside it, or because the file hides
-    /// everything it would draw.
+    /// Hidden in the file and revealed by Show hidden.
     bool revealed;
-    /// On the root's box: the file hides every control that draws, as a game's interface often does
-    /// until its scripts show a menu or HUD, so the preview shows them all.
-    bool allRevealed;
 }
 
 /// SVG or image artwork drawn over part of a control.
@@ -3041,7 +3037,7 @@ private PreviewPlacement readPlacement(ref JSONValue control)
 
 /// Lays the interface out at its reference size the way its rows, columns and panes stack their
 /// controls: each child gets its fixed, percent or content size, and fill children share the
-/// space left on the main axis. Hidden controls take no space unless the selection is inside them.
+/// space left on the main axis. Hidden controls take no space unless their placement reserves it or Show hidden is on.
 /// Returns one box a row of `document.nodes`.
 PreviewBox[] layoutInterface(InterfaceDocument document, size_t selected, TextMeasure measure,
     bool showHidden = false, size_t buttonPreview = 0)
@@ -3087,29 +3083,6 @@ private struct PreviewLayout
                 children[document.nodes[row].parent] ~= row;
             }
         }
-        // A file whose every drawn control starts hidden would preview as an empty screen, so then
-        // everything is shown, marked as hidden.
-        if (count != 0 && !drawsAnything())
-        {
-            foreach (row; 0 .. count)
-            {
-                if (!visible[row])
-                {
-                    visible[row] = true;
-                    boxes[row].revealed = true;
-                }
-            }
-            boxes[0].allRevealed = true;
-        }
-        // The selection and every control around it are shown even when the file hides them.
-        for (size_t at = selected; at < count; at = document.nodes[at].parent)
-        {
-            if (!visible[at])
-            {
-                visible[at] = true;
-                boxes[at].revealed = true;
-            }
-        }
         if (count == 0)
         {
             return boxes;
@@ -3120,28 +3093,6 @@ private struct PreviewLayout
         arrange(0, placements[0].absolute ? placements[0].x : 0, placements[0].absolute ? placements[0].y : 0,
             width, height, true);
         return boxes;
-    }
-
-    /// True when some control other than a row, column or pane is shown with all its parents.
-    private bool drawsAnything()
-    {
-        foreach (row, node; document.nodes)
-        {
-            if (["row", "column", "pane", "tabs"].canFind(node.kind))
-            {
-                continue;
-            }
-            bool shown = true;
-            for (size_t at = row; at != size_t.max && shown; at = document.nodes[at].parent)
-            {
-                shown = visible[at];
-            }
-            if (shown)
-            {
-                return true;
-            }
-        }
-        return false;
     }
 
     private void describe(size_t row, ref JSONValue control)
@@ -3157,7 +3108,9 @@ private struct PreviewLayout
             box.iconGap = 6;
         }
         box.text = document.nodes[row].text;
-        visible[row] = showHidden || boolOr(member(control, "visible"), true);
+        bool authored = boolOr(member(control, "visible"), true);
+        visible[row] = showHidden || authored;
+        box.revealed = showHidden && !authored;
         string iconPath = stringOf(member(control, "icon"));
         string imagePath = stringOf(member(control, "image"));
         box.icon = iconPath.length != 0 || imagePath.length != 0;

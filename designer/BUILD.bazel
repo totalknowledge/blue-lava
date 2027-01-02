@@ -257,6 +257,7 @@ d_test(
     imports = ["source"],
     deps = [
         ":designer",
+        "//modules/ui:ui_binding",
         "//modules/physics:physics_api",
         "//modules/ui:ui_api",
         "@sulfur_sdk//:sulfur_format_svg",
