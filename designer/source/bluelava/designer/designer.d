@@ -12,6 +12,8 @@ import bluelava.cooking.project_model : resolveProjectPath;
 import bluelava.core.scripting : ScriptApiSurface;
 import bluelava.designer.build_command : DesignerCommand, DesignerCommandRequest, designerCommandArguments;
 import bluelava.designer.edit_history : EditHistory, FileState, captureFiles;
+import bluelava.designer.mixer : AudioMixer;
+import bluelava.modules.audio.api : AudioCapability, SoundSourceComponent;
 import bluelava.designer.assets;
 import bluelava.designer.input_mapping;
 import bluelava.designer.flow : FlowNode, FlowNodeKind;
@@ -613,6 +615,7 @@ UiControlDescription designerInterface(string versionText = "", const double[str
             modelImportWindow(),
             entityPreviewDialog(),
             spriteEditorDialog(),
+            audioMixerDialog(),
             tileMapSettingsDialog(),
             dialogShell(designerNewDialogIdentifier, "New interface", "Create", UiModalTone.information, [
                 wrappedLabel("designer.dialog.designer-new.hint",
@@ -1285,6 +1288,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     /// The input definitions listed in the manifest by an edit here, by the manifest's path.
     private string[string] listedInputs;
     private bool[string] openModals;
+    private AudioMixer mixer;
     private string[] addPrefabs;
     private enum ulong addKindIdBase = 900_000;
     private ulong[] addKindIds;
@@ -1430,6 +1434,13 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         this.cliExecutable = cliExecutable;
         this.projects = projects;
         flowPanel = new FlowPanel(ui, new FlowEdits, &openScriptAt, &openFlowNode);
+        mixer = new AudioMixer(ui);
+    }
+
+    /// Gives the audio mixer a way to play sounds.
+    void attachAudio(AudioCapability audio)
+    {
+        mixer.attach(audio);
     }
 
     /// Gives the Domain Modeler a live viewport. Without one it shows the hierarchy and Property
@@ -2781,6 +2792,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 return;
             case spriteDialog:
                 spriteAction("save");
+                return;
+            case mixerDialog:
+                saveMix();
                 return;
             case tileMapDialog:
                 applyTileSettings();
@@ -6137,6 +6151,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         propertyNotice = null;
         cast(void) ui.setVisible(ui.findControl(modelerDetailsIdentifier), true);
         showPropertyList(false);
+        cast(void) ui.setVisible(ui.findControl(modelerMixerIdentifier), entityAudioGroup().length != 0);
         size_t entity = compositionEntity(composition, selectedNode);
         bool canAttach = entity != size_t.max && composition.nodes[entity].prefabPath.length != 0;
         cast(void) ui.setVisible(ui.findControl(entityAdd), canAttach);
@@ -6403,6 +6418,39 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         showStatus(show ? "The game now shows " ~ node.name ~ " behind its screens." :
             "The game no longer shows " ~ node.name ~ ".");
         reloadComposition(node.prefabPath, node.localId, CompositionNodeKind.entity);
+    }
+
+    /// The group of the selected audio source, or of the selected entity's. Null without one.
+    private string entityAudioGroup()
+    {
+        size_t source, entity = compositionEntity(composition, selectedNode);
+        if (entity == size_t.max || !entityComponent(composition, entity, audioSourceComponentType, source))
+            return null;
+        auto properties = composition.nodes[source].properties;
+        auto group = properties.type == JSONType.object ? "group" in properties : null;
+        return group !is null && group.type == JSONType.string && group.str.length ? group.str :
+            SoundSourceComponent.init.group;
+    }
+
+    private void beginMixer()
+    {
+        string group = entityAudioGroup();
+        if (!group.length || openModals.length)
+            return;
+        // A sound's file can have changed since it last played.
+        if (viewport !is null)
+            viewport.refreshResources(projectAudioResources(composition.sourceRoot));
+        openDialog(mixerDialog);
+        mixer.show(composition, group);
+    }
+
+    private void saveMix()
+    {
+        if (mixer.save((FileState[] before) => recordModeler("Save audio mix", before)).length)
+            return;
+        closeDialog(mixerDialog);
+        mixer.close();
+        showStatus("Saved the audio mix to audio/mix.json.");
     }
 
     private enum Attachment { component, sound, body, collider, file, link, create, screen }
@@ -8428,6 +8476,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     void pollInput()
     {
         tickTimeline();
+        mixer.poll();
         if (viewport !is null && selectedNode < composition.nodes.length &&
             composition.nodes[selectedNode].name == "bluelava.scene.mount")
         {
@@ -10686,6 +10735,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             }
             if (event.controlIdentifier == previewDialog)
                 endEntityPreview();
+            if (event.controlIdentifier == mixerDialog)
+                mixer.close();
             if (event.controlIdentifier == spriteDialog)
             {
                 auto preview = cast(SpritePreview)viewport;
@@ -10698,6 +10749,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             updateViewportVisibility();
             return false;
         }
+        if (mixer.handle(event))
+            return true;
         if (editedTiles !is null && handleTileSettings(event))
             return true;
         if (sprites !is null && event.kind == UiEventKind.activated &&
@@ -10851,6 +10904,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 return true;
             case editEffects: editAppearance(effectsType); return true;
             case editLight: editAppearance(lightType); return true;
+            case modelerMixerIdentifier: beginMixer(); return true;
             case entityAdd: beginAttachment(); return true;
             case entityRemove: removeAttachment(); return true;
             case modelerAddButtonIdentifier: beginAddEntity(); return true;

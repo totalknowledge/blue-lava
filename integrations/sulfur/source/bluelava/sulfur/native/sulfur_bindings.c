@@ -28,6 +28,8 @@
 #include <sulfur/physics.h>
 #include <sulfur/scene_physics.h>
 #include <sulfur/scene_audio.h>
+#include <sulfur/audio/post.h>
+#include <sulfur/audio/reverb.h>
 #include <sulfur/format/audio.h>
 #include <sulfur/video_playback.h>
 #include <sulfur/graphics_video.h>

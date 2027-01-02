@@ -257,6 +257,7 @@ enum modelerHierarchyIdentifier = "designer.modeler.hierarchy";
 enum modelerViewportIdentifier = "designer.modeler.viewport-label";
 enum modelerDetailsIdentifier = "designer.modeler.details";
 /// The column the selected component's property editors are created in.
+enum modelerMixerIdentifier = "designer.modeler.audio-mixer";
 enum entityAdd = "designer.modeler.attach";
 enum entityRemove = "designer.modeler.remove-component";
 enum attachDialog = "designer.dialog.attach";
@@ -357,6 +358,27 @@ enum particlePanel = previewDialog ~ ".particles";
 enum fx = particlePanel ~ ".";
 enum previewEntity = "designer.modeler.preview";
 enum previewDialog = "designer.dialog.entity-preview";
+enum mixerDialog = "designer.dialog.audio-mixer";
+enum mixerGroups = mixerDialog ~ ".groups";
+enum mixerNewGroup = mixerDialog ~ ".new-group";
+enum mixerAddGroup = mixerDialog ~ ".add-group";
+enum mixerClearClips = mixerDialog ~ ".clear-clips";
+enum mixerStatus = mixerDialog ~ ".status";
+/// The routing and effects of one group or the master, chosen with `mixerChannel`.
+enum mixerChannel = mixerDialog ~ ".channel";
+enum mixerParent = mixerDialog ~ ".parent";
+enum mixerEffects = mixerDialog ~ ".effects";
+enum mixerEffectKind = mixerDialog ~ ".effect-kind";
+enum mixerEffectAdd = mixerDialog ~ ".effect-add";
+enum mixerEffectUp = mixerDialog ~ ".effect-up";
+enum mixerEffectDown = mixerDialog ~ ".effect-down";
+enum mixerEffectSwitch = mixerDialog ~ ".effect-switch";
+enum mixerEffectRemove = mixerDialog ~ ".effect-remove";
+enum mixerSettings = mixerDialog ~ ".settings";
+enum mixerSettingsNote = mixerDialog ~ ".settings-note";
+enum ulong mixerEffectRow = 1_600_000;
+/// The loudest a group or the master can be set, in percent.
+enum double mixerMaximum = 200;
 enum previewSurface = previewDialog ~ ".surface";
 enum previewFields = previewDialog ~ ".fields";
 enum previewName = previewDialog ~ ".name";
@@ -1493,6 +1515,9 @@ private UiControlDescription modelerPage()
     auto attach = modelerButton(entityAdd, "+ Add", "Add a component, load a file or link an entity");
     auto detach = modelerButton(entityRemove, "Remove component", "Remove the selected component");
     attach.visible = detach.visible = false;
+    UiControlDescription mixer = modelerButton(modelerMixerIdentifier, "Audio mixer…",
+        "Balance the game's audio groups while their sounds play");
+    mixer.visible = false;
     UiControlDescription sceneView = modelerButton(modelerSceneViewIdentifier, "Show in game",
         "Show this scene in the game behind its screens, or stop showing it");
     sceneView.visible = false;
@@ -1694,6 +1719,7 @@ private UiControlDescription modelerPage()
         modelerButton(editLight, "Light settings", "Edit the type, color, intensity, range and shadows of this light"),
         modelerButton(navPrefix ~ "toggle", "Paint navigation", "Paint a grid on the selected geometry"),
         navigationPanel,
+        mixer,
         details,
         properties,
         inspectorSpacer,
@@ -2241,6 +2267,234 @@ UiControlDescription modelImportWindow()
             modelerButton(id ~ ".reload", "Reload preview", "Read the source again")]),
         checkedBox(id ~ ".refresh", "Refresh textures and other dependencies from source", true),
         tree, wrappedLabel(id ~ ".status", ""),
+    ];
+    return dialog;
+}
+
+/// Identifies a setting of mixer row `index`, or of the master row with `size_t.max`.
+string mixerControl(size_t index, string setting)
+{
+    import std.conv : to;
+
+    return mixerDialog ~ ".row." ~ (index == size_t.max ? "master" : index.to!string) ~ "." ~ setting;
+}
+
+/// The row and setting that `identifier` names. False for the dialog's other controls.
+bool readMixerControl(string identifier, out size_t index, out string setting)
+{
+    import std.algorithm.searching : startsWith;
+    import std.array : split;
+    import std.conv : to;
+    import std.string : isNumeric;
+
+    enum prefix = mixerDialog ~ ".row.";
+    if (!identifier.startsWith(prefix))
+        return false;
+    auto parts = identifier[prefix.length .. $].split(".");
+    if (parts.length != 2 || (parts[0] != "master" && !parts[0].isNumeric))
+        return false;
+    index = parts[0] == "master" ? size_t.max : parts[0].to!size_t;
+    setting = parts[1];
+    return true;
+}
+
+string mixerPercent(double percent)
+{
+    import std.conv : to;
+    import std.math : round;
+    return (cast(long) round(percent)).to!string ~ "%";
+}
+
+/// A level meter at `value` percent. Red means the sound went over full scale.
+UiProgressConfig mixerMeter(double value, bool clipped)
+{
+    UiProgressConfig config = {
+        state: clipped ? UiProgressState.error : value > 90 ? UiProgressState.warning : UiProgressState.normal,
+        label: UiProgressLabel.text,
+        value: value,
+        thickness: 10,
+    };
+    return config;
+}
+
+/// One group of the audio mixer, or the master row, which plays nothing of its own.
+UiControlDescription mixerRow(size_t index, string group, string[] sounds, double level)
+{
+    UiControlDescription fixed(UiControlDescription control, double width)
+    {
+        control.minWidth = control.maxWidth = width;
+        control.placement = UiPlacement.init;
+        control.placement.vertical = UiAlignment.center;
+        return control;
+    }
+    UiControlDescription button(string identifier, string text, string description)
+    {
+        UiControlDescription control = {kind: UiControlKind.button, identifier: identifier, text: text,
+            accessibilityName: description};
+        return control;
+    }
+    bool isMaster = index == size_t.max;
+    UiControlDescription name = {kind: UiControlKind.label, identifier: mixerControl(index, "name"), text: group};
+    name.accessibilityDescription = group;
+    name = fixed(name, 104);
+    UiControlDescription slider = {
+        kind: UiControlKind.slider, identifier: mixerControl(index, "level"),
+        accessibilityName: group ~ " level in percent", placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        minimum: 0, maximum: mixerMaximum, value: level,
+        keyboardIncrement: 1, pageIncrement: 10, wheelIncrement: 1,
+    };
+    slider.placement.vertical = UiAlignment.center;
+    UiControlDescription percent = {kind: UiControlKind.label, identifier: mixerControl(index, "percent"),
+        text: mixerPercent(level)};
+    UiControlDescription meter = {kind: UiControlKind.progress, identifier: mixerControl(index, "meter"),
+        accessibilityName: group ~ " meter", progress: mixerMeter(0, false)};
+    UiControlDescription clip = {kind: UiControlKind.label, identifier: mixerControl(index, "clip"), text: ""};
+    UiControlDescription[] controls = [name];
+    if (isMaster)
+    {
+        controls ~= fixed(button(mixerClearClips, "Clear clip lights", "Clear every clip light"), 240);
+    }
+    else
+    {
+        UiControlDescription sound = {kind: UiControlKind.dropdown, identifier: mixerControl(index, "sound"),
+            accessibilityName: "Sound to play in " ~ group};
+        sound.dropdownKind = UiDropdownKind.select;
+        foreach (i, label; sounds)
+            sound.dropdownItems ~= UiDropdownItem(i + 1, 0, i + 1, label);
+        controls ~= fixed(sound, 170);
+        controls ~= fixed(button(mixerControl(index, "play"), "Play", "Play or stop this sound in " ~ group), 64);
+    }
+    controls ~= [slider, fixed(percent, 76), fixed(meter, 130), fixed(clip, 60)];
+    if (!isMaster)
+    {
+        controls ~= fixed(checkbox(mixerControl(index, "mute"), "Mute"), 80);
+        controls ~= fixed(checkbox(mixerControl(index, "solo"), "Solo"), 80);
+    }
+    else
+    {
+        UiControlDescription space = {kind: UiControlKind.column};
+        controls ~= fixed(space, 166);
+    }
+    UiControlDescription row = {
+        kind: UiControlKind.row, identifier: mixerControl(index, "row"), gap: 6,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)), children: controls,
+    };
+    return row;
+}
+
+/// Identifies a part of row `index` of the chosen effect's settings.
+string mixerSetting(size_t index, string part)
+{
+    import std.conv : to;
+
+    return mixerDialog ~ ".setting." ~ index.to!string ~ "." ~ part;
+}
+
+/// The setting whose slider `identifier` is.
+bool readMixerSetting(string identifier, out size_t index)
+{
+    foreach (i; 0 .. 8)
+        if (identifier == mixerSetting(i, "value"))
+        {
+            index = i;
+            return true;
+        }
+    return false;
+}
+
+UiControlDescription mixerSettingRow(size_t index, string label, double minimum, double maximum, double value,
+    string text)
+{
+    UiControlDescription name = {kind: UiControlKind.label, text: label, minWidth: 110, maxWidth: 110};
+    UiControlDescription slider = {
+        kind: UiControlKind.slider, identifier: mixerSetting(index, "value"), accessibilityName: label,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)), minimum: minimum, maximum: maximum, value: value,
+        keyboardIncrement: (maximum - minimum) / 100, pageIncrement: (maximum - minimum) / 10,
+        wheelIncrement: (maximum - minimum) / 100,
+    };
+    UiControlDescription shown = {kind: UiControlKind.label, identifier: mixerSetting(index, "text"), text: text,
+        minWidth: 90, maxWidth: 90};
+    UiControlDescription row = {kind: UiControlKind.row, identifier: mixerSetting(index, "row"), gap: 6,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)), children: [name, slider, shown]};
+    return row;
+}
+
+/// Where the chosen group goes, its effects in order on the left, and the chosen effect on the right.
+private UiControlDescription[] mixerChannelPanel()
+{
+    UiControlDescription row(UiControlDescription[] children)
+    {
+        UiControlDescription result = {kind: UiControlKind.row, gap: 6,
+            placement: UiPlacement(UiSize(UiSizeMode.fill, 1)), children: children};
+        return result;
+    }
+    UiControlDescription label(string text, double width)
+    {
+        UiControlDescription result = {kind: UiControlKind.label, text: text, minWidth: width, maxWidth: width};
+        return result;
+    }
+    UiControlDescription list(string identifier, string name)
+    {
+        UiControlDescription result = {kind: UiControlKind.dropdown, identifier: identifier, accessibilityName: name,
+            dropdownKind: UiDropdownKind.select, placement: UiPlacement(UiSize(UiSizeMode.fill, 1))};
+        return result;
+    }
+    UiControlDescription button(string identifier, string text, string description)
+    {
+        UiControlDescription result = {kind: UiControlKind.button, identifier: identifier, text: text,
+            accessibilityName: description};
+        return result;
+    }
+    UiControlDescription effects = {kind: UiControlKind.collection, identifier: mixerEffects, minHeight: 136,
+        maxHeight: 136, accessibilityName: "Effects in the order that sound passes them",
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1))};
+    effects.collection.allowEmpty = true;
+    UiControlDescription left = {kind: UiControlKind.column, gap: 6, minWidth: 430, maxWidth: 430, children: [
+        row([list(mixerEffectKind, "Effect to add"), button(mixerEffectAdd, "Add effect", "Add this effect at the end")]),
+        effects,
+        row([button(mixerEffectUp, "Up", "Play this effect earlier"),
+            button(mixerEffectDown, "Down", "Play this effect later"),
+            button(mixerEffectSwitch, "Turn off", "Turn this effect off or on"),
+            button(mixerEffectRemove, "Remove", "Remove this effect")]),
+    ]};
+    UiControlDescription settings = {kind: UiControlKind.column, identifier: mixerSettings, gap: 2, minHeight: 216,
+        maxHeight: 216, placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [wrappedLabel(mixerSettingsNote, "")]};
+    return [
+        row([label("Routing and effects of", 180), list(mixerChannel, "Group to route and change"),
+            label("goes to", 90), list(mixerParent, "Where this group's sound goes")]),
+        row([left, settings]),
+    ];
+}
+
+UiControlDescription audioMixerDialog()
+{
+    UiControlDescription rows = {
+        kind: UiControlKind.column, identifier: mixerGroups, gap: 6, minHeight: 156, maxHeight: 156,
+        overflow: UiOverflow.scroll, placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [verticalScrollbar(mixerGroups ~ ".scrollbar")],
+    };
+    UiControlDescription name = {kind: UiControlKind.textField, identifier: mixerNewGroup,
+        accessibilityName: "Name of a new group, for scripts or to feed other groups into", placement: UiPlacement(UiSize(UiSizeMode.fill, 1))};
+    name.textField.placeholder = "Name of a new group, for scripts or to feed other groups into";
+    UiControlDescription add = {kind: UiControlKind.button, identifier: mixerAddGroup, text: "Add group",
+        accessibilityName: "Add this group to the mixer"};
+    UiControlDescription newGroup = {kind: UiControlKind.row, gap: 6,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)), children: [name, add]};
+    UiControlDescription dialog = {kind: UiControlKind.modal, identifier: mixerDialog, minWidth: 990};
+    dialog.placement.absolute = true;
+    dialog.modal.variant = UiModalVariant.dialog;
+    dialog.modal.title = "Audio mixer";
+    dialog.modal.blocking = dialog.modal.dimBackground = dialog.modal.acquireFocus = true;
+    dialog.modal.contentSized = true;
+    dialog.modalActions = [UiModalActionDescription(1, "Save mix", true, false, false),
+        UiModalActionDescription(2, "Cancel", false, true, true)];
+    dialog.modalBody = [
+        rows,
+        mixerRow(size_t.max, "Master", null, 100),
+        newGroup,
+    ] ~ mixerChannelPanel() ~ [
+        wrappedLabel(mixerStatus, ""),
     ];
     return dialog;
 }
