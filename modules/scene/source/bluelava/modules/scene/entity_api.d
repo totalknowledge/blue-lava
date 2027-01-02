@@ -177,6 +177,15 @@ struct SceneMountComponent
     string defaultAnimation;
     @Editable @Property("loopAnimation")
     bool loopAnimation;
+
+    /// Imported mesh and skeleton node names. Keep the asset's joint weights and bind matrices.
+    @Editable string skinNode;
+    @Editable string skeletonRoot;
+    /// Comma-separated channel=weight overrides applied after animation sampling.
+    @Editable string morphWeights;
+    /// Mesh node names from near to far and increasing distances in host units.
+    @Editable string lodMeshes;
+    @Editable string lodThresholds;
 }
 
 /// The local transform of the node that represents the entity: the bound node, the placed scene's

@@ -4095,6 +4095,27 @@ unittest
     assert(controller.redo() && readText(prefabPath) == afterIntensity);
     assert(controller.redo() && lightProperties()["color"].array[1].floating == 0.25);
 
+    // Existing mounts gain the mesh controls without rewriting their prefab until edited.
+    selectRow("scene.mount");
+    string beforeMesh = readText(prefabPath);
+    foreach (index, value; ["Near", "Hip", "Smile=0.25, Blink=0.75", "Near,Far", "10"])
+    {
+        ui.texts[field(index)] = value;
+        commit(field(index));
+        assert(ui.texts[field(index)] == value);
+    }
+    auto mesh = parseJSON(readText(prefabPath))["entities"][0]["components"][0]["properties"];
+    assert(mesh["scene"].str == "content://@scene:lamp.x3d");
+    assert(mesh["skinNode"].str == "Near" && mesh["skeletonRoot"].str == "Hip");
+    assert(mesh["morphWeights"].str == "Smile=0.25, Blink=0.75");
+    assert(mesh["lodMeshes"].str == "Near,Far" && mesh["lodThresholds"].str == "10");
+    assert(controller.undo() && ui.texts[field(4)] == "");
+    assert(controller.redo() && ui.texts[field(4)] == "10");
+    foreach (_; 0 .. 5)
+        assert(controller.undo());
+    assert(readText(prefabPath) == beforeMesh);
+    selectRow("light.point");
+
     // Ctrl+Z and Ctrl+Y arrive as input actions; entity edits are undone the same way.
     InputActionState pressed;
     pressed.phase = InputActionPhase.pressed;
