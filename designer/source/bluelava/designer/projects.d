@@ -3,11 +3,12 @@
 
 module bluelava.designer.projects;
 
+import bluelava.designer.build : BuildArea;
 import bluelava.designer.room;
 
 import bluelava.designer.tiles : TileMap;
 
-import bluelava.designer.modeling : PreviewAudio, SnapSettings;
+import bluelava.designer.modeling : multiply, PreviewAudio, SnapSettings;
 import bluelava.designer.timeline : timelineId;
 
 import std.algorithm.iteration : filter;
@@ -2208,6 +2209,10 @@ JSONValue newCollider(const ColliderComponent collider)
     setNumber(properties, "normalY", collider.normalY, 1);
     setNumber(properties, "normalZ", collider.normalZ, 0);
     setNumber(properties, "planeOffset", collider.planeOffset, 0);
+    if (collider.resource.length != 0)
+    {
+        setMember(properties, "resource", JSONValue(collider.resource));
+    }
     setMember(component, "properties", properties);
     return component;
 }
@@ -7674,6 +7679,204 @@ bool writeTileEntities(string path, string id, string name, string host, string 
     return writeOrderedPrefab(path, prefab, error);
 }
 
+/// Puts `replacements` in place of the entity's components of the same types, and adds those it does not have.
+private void replaceComponents(ref JSONValue entity, JSONValue[] replacements)
+{
+    auto components = member(entity, "components").array.dup;
+    foreach (replacement; replacements)
+    {
+        string type = jsonText(replacement, "typeIdentifier", "");
+        size_t index;
+        while (index < components.length && jsonText(components[index], "typeIdentifier", "") != type)
+            ++index;
+        if (index == components.length)
+            components ~= replacement;
+        else
+            components[index] = replacement;
+    }
+    setMember(entity, "components", JSONValue(components));
+}
+
+/// The tag that keeps where a piece was generated, which tells a building that was moved as a whole.
+private enum builtAtPrefix = "built-at:";
+
+/// An entity that one of the Build tools placed.
+struct BuiltEntity
+{
+    string localId, host;
+    /// Its `build:` tag.
+    string tag;
+    /// Where it is, and where it was generated.
+    Point position = [0, 0, 0], builtAt = [0, 0, 0];
+}
+
+/// The entities of a prefab that definitions generated.
+BuiltEntity[] builtEntities(string path)
+{
+    import std.format : formattedRead;
+    JSONValue prefab;
+    string error;
+    BuiltEntity[] found;
+    if (!readOrderedPrefab(path, prefab, error))
+        return null;
+    auto list = member(prefab, "entities");
+    if (list is null || list.type != JSONType.array)
+        return null;
+    foreach (entity; list.array)
+    {
+        auto tags = member(entity, "tags");
+        if (tags is null || tags.type != JSONType.array)
+            continue;
+        BuiltEntity built;
+        bool known;
+        foreach (tag; tags.array)
+        {
+            if (tag.type != JSONType.string)
+                continue;
+            if (tag.str.startsWith(BuildArea.prefix))
+                built.tag = tag.str;
+            if (tag.str.startsWith(builtAtPrefix))
+            {
+                string text = tag.str[builtAtPrefix.length .. $];
+                try
+                    known = formattedRead(text, "%s,%s,%s", built.builtAt[0], built.builtAt[1], built.builtAt[2]) == 3;
+                catch (Exception)
+                    known = false;
+            }
+        }
+        if (!built.tag.length)
+            continue;
+        built.localId = jsonText(entity, "localId", "");
+        if (auto relationships = member(entity, "relationships"))
+            if (relationships.type == JSONType.array)
+                foreach (relationship; relationships.array)
+                    if (jsonText(relationship, "name", "") == sceneHostRelationshipName)
+                        built.host = jsonText(relationship, "targetLocalId", "");
+        if (auto properties = transformProperties(entity))
+            foreach (axis, key; translationKeys)
+                built.position[axis] = numberValue(*properties, key, 0);
+        if (!known)
+            built.builtAt = built.position;
+        found ~= built;
+    }
+    return found;
+}
+
+/// A static mesh with a collider for `placePieces` to put into a prefab.
+struct PlacedPiece
+{
+    string localId, name, scene;
+    Point position = [0, 0, 0];
+    double[4] rotation = [0, 0, 0, 1];
+    ColliderComponent collider;
+}
+
+/// Makes the entities tagged `tag` in the prefab the ones in `pieces`. An entity that stays keeps everything that was
+/// added to it. An entity with the same identifier but without the tag was replaced by hand and is left alone.
+bool placePieces(string path, string host, string tag, string newTag, const PlacedPiece[] pieces, out string error)
+{
+    import std.format : format;
+    JSONValue prefab;
+    if (!readOrderedPrefab(path, prefab, error))
+        return false;
+    auto list = member(prefab, "entities");
+    if (list is null || list.type != JSONType.array)
+    {
+        error = "Missing prefab entities.";
+        return false;
+    }
+    size_t[string] wanted;
+    foreach (index, piece; pieces)
+        wanted[piece.localId] = index;
+    bool[string] placed;
+    JSONValue make(const PlacedPiece piece)
+    {
+        auto entity = newEntity(piece.name, [
+            newComponent(sceneMountComponentType, "scene", piece.scene),
+            newRigidBody(PhysicsMotion.staticBody, piece.position, piece.rotation), newCollider(piece.collider)],
+            piece.position, host);
+        auto transform = &member(entity, "components").array[$ - 1];
+        foreach (axis, key; rotationKeys)
+            setNumber(*member(*transform, "properties"), key, piece.rotation[axis], axis == 3 ? 1 : 0);
+        setMember(entity, "localId", JSONValue(piece.localId));
+        setMember(entity, "tags", JSONValue(["room-kit", newTag,
+            format("%s%(%.9g,%)", builtAtPrefix, piece.position[])]));
+        return entity;
+    }
+    JSONValue[] entities;
+    foreach (entity; list.array)
+    {
+        string id = jsonText(entity, "localId", "");
+        auto tags = member(entity, "tags");
+        bool ours = tags !is null && tags.type == JSONType.array && tags.array.canFind(JSONValue(tag));
+        auto index = id in wanted;
+        if (ours && index is null)
+            continue;
+        if (index !is null)
+        {
+            placed[id] = true;
+            if (ours)
+            {
+                auto made = make(pieces[*index]);
+                replaceComponents(entity, member(made, "components").array);
+                auto extra = tags.array.filter!(value => value.type != JSONType.string || (value.str != "room-kit" &&
+                    !value.str.startsWith(BuildArea.prefix) && !value.str.startsWith(builtAtPrefix)));
+                setMember(entity, "tags", JSONValue(member(made, "tags").array ~ extra.array));
+            }
+        }
+        entities ~= entity;
+    }
+    foreach (piece; pieces)
+        if (piece.localId !in placed)
+            entities ~= make(piece);
+    setMember(prefab, "entities", JSONValue(entities));
+    return writeOrderedPrefab(path, prefab, error);
+}
+
+/// Adds one entity to the prefab at `path`.
+bool appendEntity(string path, JSONValue entity, out string error)
+{
+    JSONValue prefab;
+    if (!readOrderedPrefab(path, prefab, error))
+        return false;
+    auto list = member(prefab, "entities");
+    if (list is null || list.type != JSONType.array)
+        setMember(prefab, "entities", JSONValue(JSONValue[].init));
+    member(prefab, "entities").array ~= entity;
+    return writeOrderedPrefab(path, prefab, error);
+}
+
+/// The generated piece at a point of the brush's plane. Walls stand on the floor, so the taller piece comes first.
+private size_t generatedAt(const Point point, int normal, const Point[size_t] positions, const Point[size_t] sizes,
+    const double[4][size_t] generated)
+{
+    import std.math : abs;
+    size_t best = size_t.max;
+    double height, away;
+    foreach (index, _; generated)
+    {
+        double distance = 0;
+        bool inside = true;
+        foreach (axis, value; positions[index])
+        {
+            double offset = abs(point[axis] - value);
+            inside = inside && offset <= sizes[index][axis] / 2 + 1e-6;
+            distance += offset * offset;
+        }
+        if (!inside)
+            continue;
+        double tall = sizes[index][normal];
+        if (best == size_t.max || tall > height + 1e-6 || (tall > height - 1e-6 &&
+            (distance < away - 1e-9 || (distance < away + 1e-9 && index < best))))
+        {
+            best = index;
+            height = tall;
+            away = distance;
+        }
+    }
+    return best;
+}
+
 /// Only brush-owned mounts are eligible for removal. Use the actual saved transform
 /// so moving a piece with the gizmo also moves its occupied cell.
 bool applyRoomStroke(string path, string host, RoomStroke stroke, out string error)
@@ -7690,6 +7893,9 @@ bool applyRoomStroke(string path, string host, RoomStroke stroke, out string err
     }
     JSONValue[] entities = list.array.dup;
     Point[size_t] positions, sizes;
+    // Pieces that a definition generated are found by what they cover, because their centers are not on the brush's
+    // plane. They keep their place and direction when another mesh replaces them.
+    double[4][size_t] generated;
     bool[string] used;
     foreach (i, entity; entities)
     {
@@ -7730,6 +7936,8 @@ bool applyRoomStroke(string path, string host, RoomStroke stroke, out string err
                 }
                 positions[i] = p;
                 sizes[i] = rotatedRoomSize(dimensions, rotation);
+                if (tags.array.canFind!(tag => tag.type == JSONType.string && tag.str.startsWith(BuildArea.prefix)))
+                    generated[i] = rotation;
             }
     }
 
@@ -7744,6 +7952,8 @@ bool applyRoomStroke(string path, string host, RoomStroke stroke, out string err
         double nearest = double.infinity;
         foreach (i, p; positions)
         {
+            if (stroke.mode != RoomMode.paint && i in generated)
+                continue;
             if (!stroke.occupied(point, p, sizes[i]))
                 continue;
             double distance = 0;
@@ -7755,12 +7965,14 @@ bool applyRoomStroke(string path, string host, RoomStroke stroke, out string err
                 hit = i;
             }
         }
+        if (hit == size_t.max && stroke.mode != RoomMode.paint)
+            hit = generatedAt(point, stroke.normal, positions, sizes, generated);
         bool empty = hit == size_t.max;
         if (empty != (stroke.mode == RoomMode.paint) || hit in touched)
             continue;
         // Replacement keeps the original pivot. Test the new footprint there,
         // not at the pointer, and leave neighboring pieces undisturbed.
-        if (!stroke.snap && stroke.mode == RoomMode.replace)
+        if (!stroke.snap && stroke.mode == RoomMode.replace && hit !in generated)
         {
             bool blocked;
             foreach (i, other; positions)
@@ -7795,15 +8007,19 @@ bool applyRoomStroke(string path, string host, RoomStroke stroke, out string err
         ColliderComponent box;
         box.shape = PhysicsShape.box;
         sizes[hit] = stroke.extent();
+        box.resource = stroke.collision;
         box.halfX = stroke.size[0] / 2;
         box.halfY = stroke.size[1] / 2;
         box.halfZ = stroke.size[2] / 2;
+        double[4] turn = rotation;
+        if (auto original = hit in generated)
+            turn = multiply(*original, rotation);
         auto entity = newEntity(baseName(stroke.scene), [
             newComponent(sceneMountComponentType, "scene", stroke.scene),
-            newRigidBody(PhysicsMotion.staticBody, point, rotation), newCollider(box)], point, host);
+            newRigidBody(PhysicsMotion.staticBody, point, turn), newCollider(box)], point, host);
         auto transform = &member(entity, "components").array[$-1];
         foreach (axis, key; rotationKeys)
-            setNumber(*member(*transform, "properties"), key, rotation[axis], axis == 3 ? 1 : 0);
+            setNumber(*member(*transform, "properties"), key, turn[axis], axis == 3 ? 1 : 0);
         setMember(entity, "localId", JSONValue(id));
         setMember(entity, "tags", JSONValue(["room-kit"]));
         if (empty)
@@ -7812,21 +8028,13 @@ bool applyRoomStroke(string path, string host, RoomStroke stroke, out string err
         {
             // Keep scripts, extra components, tags and relationships attached
             // to this local ID. Only the kit components belong to the brush.
+            // A generated piece replaced by hand is the author's from here on.
             auto original = entities[hit];
-            auto components = member(original, "components").array.dup;
-            foreach (replacement; member(entity, "components").array)
-            {
-                string type = jsonText(replacement, "typeIdentifier", "");
-                size_t index;
-                while (index < components.length && jsonText(components[index], "typeIdentifier", "") != type)
-                    ++index;
-                if (index == components.length)
-                    components ~= replacement;
-                else
-                    components[index] = replacement;
-            }
-            setMember(original, "components", JSONValue(components));
+            replaceComponents(original, member(entity, "components").array);
             setMember(original, "name", JSONValue(baseName(stroke.scene)));
+            auto tags = member(original, "tags").array.filter!(tag => tag.type != JSONType.string ||
+                (!tag.str.startsWith(BuildArea.prefix) && !tag.str.startsWith(builtAtPrefix)));
+            setMember(original, "tags", JSONValue(tags.array));
             entities[hit] = original;
         }
     }

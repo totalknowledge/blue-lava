@@ -62,13 +62,33 @@ In the Domain Modeler, select a component and change a value in the Property Ins
 
 Drags with the Move and Rotate tools are continuous unless you turn on snapping in the toolbar above the viewport. Check **Snap to grid** to bring the selection's pivot to multiples of the grid size, in world units, on the axis you drag. Check **Snap angle** to rotate in steps of the angle increment, in degrees. Type any number above 0, such as 0.25, for either step. Several selected entities keep their arrangement. Designer remembers these settings for every project, and changing them moves nothing.
 
-To paint a modular room, select a prefab containing a scene instance in a 3D domain. Click **Room** or press **B** over the viewport. Click a thumbnail to select a piece. Press **B** again or click the palette text to cycle through local and linked project models. The construction plane starts perpendicular to the scene host's up axis (Y by default). Drag to paint. Each drag is one undo step. **M** cycles through paint, replace and erase. Replace and erase affect only room pieces attached to that scene host. **Esc** cancels a stroke and closes the brush.
+### Build rooms, buildings and terrain
 
-- **P** cycles construction planes. **[** and **]** move the plane one step. **R** turns the piece 90 degrees around the plane normal.
-- **G** toggles snapping. **-** and **+** halve or double the grid cell size or freehand stroke spacing. With snapping off, the first point stays under the cursor and the brush skips overlapping boxes. Replacements keep the original center and skip pieces that would overlap a neighbor.
+Select a prefab containing a scene instance in a 3D domain. Click **Build** or press **B** over the viewport. The Build panel takes the Property Inspector's place until you press **Esc** or choose **Close Build**. Five tools share its settings, keys, preview, snapping and undo:
+
+- **Pieces** paints project models one by one. **Wall**, **Room** and **Building** generate walls, floors, doors, windows, storeys and ramps with their colliders. **Terrain** generates ground that you can sculpt.
+- Choose a **Mode**. **Place** previews the result while you drag and saves it on release. **Generate again** and **Erase** act on what you click. Every press or drag is one undo step. **Esc** cancels a drag.
+- **T** changes the tool, **M** the mode and **B** the definition or piece. **[** and **]** move the construction plane one step. **G** toggles the grid, and **-** and **+** halve or double its size. These are the toolbar's snapping settings. Opening Build turns the grid on, and closing it turns the grid off again unless you changed it yourself.
+
+**Definitions** hold the rules to generate from, such as sizes, doors, share of windows, hill size, style, material and seed. The same definition always gives the same result. Each one is saved in `project/definitions/<name>.json` when you place it or choose **Save**. Type another name to make a copy, or choose **New seed** for another variation. Edit the numbers and choose **Generate again** in the panel to rebuild every use in the open prefab.
+
+- Choose your own floor, wall, door or window mesh in a definition, or leave it empty for plain blocks. Generated meshes go to `scene/generated/` and `collision/generated/`.
+- Generating again restores pieces that you erased from a generated room. Pieces that you changed with **Pieces → Replace** are kept and no longer belong to the definition.
+
+**Terrain** saves its heights in `terrain/<name>.json`. The drawn surface and the collider are made from those heights in the same edit, and cooking refuses a project in which they differ.
+
+- **Raise**, **Lower**, **Smooth** and **Flatten** sculpt under the pointer. In these modes **[** and **]** change the radius and **-** and **+** the strength.
+- **Apply settings** gives every terrain of the definition its color, texture, scale and walk slope, and keeps the sculpted heights. **Generate again** replaces them. Undo brings them back.
+- **Heightmap…** imports a grayscale PNG or a square 16-bit little-endian `.r16` or `.raw` file into the selected terrain, or as a new one. **Spacing** sets the distance between heights and **Height** the height of white.
+- A terrain has at most 385 by 385 heights. Larger heightmaps are reduced to fit. Place several for a larger world.
+
+The **Pieces** tool paints on a construction plane that starts perpendicular to the scene host's up axis (Y by default). Click a thumbnail to select a piece, or press **B** to cycle through local and linked project models. **M** cycles through paint, replace and erase, which affect only room pieces attached to that scene host.
+
+- **P** cycles construction planes. **R** turns the piece 90 degrees around the plane normal.
+- With the grid off, the first point stays under the cursor and the brush skips overlapping boxes. Replacements keep the original center and skip pieces that would overlap a neighbor.
 - With the grid off in Paint mode, press **E** to toggle edge alignment. Start anywhere and drag along a plane axis. The first half-width crossed locks the direction for the stroke. The rotated piece dimensions set the spacing. Release and start another stroke to turn a corner.
 - Center each mesh at its local origin. Preserve that pivot and the outer dimensions when updating a shared model. Use the scene host's axes and units for placement. Each piece gets a static box collider, one unit on each side by default.
-- For a mesh at `project/game/scene/kit/wall.glb`, use `wall.glb.png` beside it for a thumbnail. Without a PNG, the palette shows its footprint on the active plane. To set full local X, Y and Z dimensions for preview, overlap tests and collision, put `{"kit/wall.glb":[1,3,0.2]}` in `project/room-kit.json`. Reopen the brush to reload dimensions. Existing pieces keep their saved colliders until replaced.
+- For a mesh at `project/game/scene/kit/wall.glb`, use `wall.glb.png` beside it for a thumbnail. Without a PNG, the palette shows its footprint on the active plane. To set full local X, Y and Z dimensions for preview, overlap tests and collision, put `{"kit/wall.glb":[1,3,0.2]}` in `project/room-kit.json`. Reopen Build to reload dimensions. Existing pieces keep their saved colliders until replaced.
 
 To animate a scene, select an entity with a gameplay transform and choose **Timeline** in the Property Inspector. Use a prefab placed once in its domain. The timeline identifies each entity by prefab and local ID, so changing its display name does not break a track. Tracks show the display name, followed by the local ID when two entities share a name, with the stable ID below. Physics bodies keep control of their own transforms.
 
@@ -262,7 +282,13 @@ child once.
 Select one scene or mounted mesh in Domain Modeler and choose **Paint navigation**.
 The grid follows the selected entity. Paint the walkable footprint yourself,
 including walls and openings. The tool does not infer slopes, collisions or
-clearance from triangles. Each entity supports one plane of up to 16,384 cells.
+clearance from triangles of a mesh. Each entity supports one plane of up to
+16,384 cells.
+
+Terrain is the exception. Cells lie on its ground, and ground steeper than the
+definition's **Walk slope** is not walkable. Sculpting or changing the terrain
+marks its navigation as stale. Choose **Cook & save** to paint it on the new
+ground. Until then, `bluelavacli cook` warns about it.
 
 1. Set **Basis** to the two local grid axes followed by the normal. Use `xzy`
    for a floor at constant Y or `xyz` for a floor at constant Z. **Plane** sets

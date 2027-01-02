@@ -12040,6 +12040,286 @@ unittest
     assert(parseJSON(readText(mix))["master"].floating == 1);
 }
 
+// Every Build tool saves its definition, is one step to undo, and can generate its result again.
+unittest
+{
+    import bluelava.cooking.cooker : ContentCooker;
+    import bluelava.core.navigation : Navigation;
+    import bluelava.core.terrain : Terrain;
+    import bluelava.designer.build;
+    import bluelava.designer.build_edit;
+    import bluelava.designer.modeling : DomainViewport, NavigationOverlay, NavigationPainter, ViewportCommand;
+    import bluelava.designer.room : Point, RoomMode, RoomStroke;
+    import bluelava.designer.terrain : SculptMode, SculptStroke;
+
+    static final class View : BlackHole!DomainViewport, NavigationPainter, BuildPainter
+    {
+        NavigationOverlay overlay;
+        BuildState state;
+        string[] refreshed;
+        size_t shown = size_t.max;
+
+        void navigation(NavigationOverlay value) { overlay = value; }
+        BuildState buildState() { return state; }
+        bool build(BuildState next) { state = next; return true; }
+        override void load(const ProjectComposition, size_t row) { shown = row; }
+        override size_t loadedDomain() { return shown; }
+        override void refreshResources(const(string)[] resources) { refreshed ~= resources; }
+    }
+
+    string root = scratchDirectory("build-tools");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "hills"), game = buildPath(project, "project", "game");
+    writeBareProject(project, "hills", "Hills");
+    mkdirRecurse(buildPath(game, "prefab"));
+    mkdirRecurse(buildPath(game, "scene"));
+    string manifest = buildPath(game, "manifest.json"), file = buildPath(game, "prefab", "world.json");
+    write(manifest, `{"identifier":"hills","title":"Hills","version":"1.0.0","license":"MIT",
+        "supportedEnvironments":["headless"],"requiredCapabilities":["bluelava.scene"],
+        "startupDomains":[{"identifier":"level","stepMode":"fixed"}],
+        "startupInstances":[{"domainIdentifier":"level","prefabIdentifier":"world"}]}`);
+    write(file, `{"identifier":"world","entities":[{"localId":"world","name":"World","components":[
+        {"typeIdentifier":"bluelava.scene.instance","properties":{"scene":"content://@scene:world.x3d","rightAxis":1,
+        "upAxis":3,"frontAxis":5,"unitMeters":1.0}},
+        {"typeIdentifier":"bluelava.scene.view","properties":{"enabled":true}}]}]}`);
+    write(buildPath(game, "scene", "world.x3d"), `<X3D profile="Immersive" version="4.0"><Scene><Group/></Scene></X3D>`);
+    string authored = readText(file), authoredManifest = readText(manifest);
+
+    auto ui = new FakeUi();
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    auto view = new View;
+    controller.attachViewport(view);
+    controller.startup(project);
+    controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
+    void press(string action) { controller.onUiEvent(buttonEvent(buildPrefix ~ action)); }
+    void choose(string name, ulong item)
+    {
+        ui.dropdownChoice[buildPrefix ~ name] = item;
+        UiEvent event;
+        event.kind = UiEventKind.dropdownSelectionChanged;
+        event.controlIdentifier = buildPrefix ~ name;
+        event.itemId = item;
+        controller.onUiEvent(event);
+    }
+    void type(string name, string text)
+    {
+        ui.texts[buildPrefix ~ name] = text;
+        UiEvent event;
+        event.kind = UiEventKind.textChanged;
+        event.controlIdentifier = buildPrefix ~ name;
+        controller.onUiEvent(event);
+    }
+    string status() { return ui.texts[buildPrefix ~ "status"]; }
+    JSONValue[] entities() { return parseJSON(readText(file))["entities"].array; }
+    size_t tagged(string prefix)
+    {
+        size_t found;
+        foreach (entity; entities())
+            if (auto tags = "tags" in entity)
+                found += tags.array.canFind!(tag => tag.str.startsWith(prefix));
+        return found;
+    }
+
+    // Without a mesh of its own the project starts with a tool that makes them.
+    controller.onUiEvent(buttonEvent(modelerRoomToolIdentifier));
+    assert(view.state.open && view.state.tool == BuildTool.room && view.state.cell == 2);
+    assert(ui.visible[buildPrefix ~ "panel"] && !ui.visible["designer.modeler.inspector"]);
+    assert(ui.dropdownLabels[buildPrefix ~ "tool"] == ["Pieces", "Wall", "Room", "Building", "Terrain"]);
+    assert(ui.visible[buildPrefix ~ "row.number.doors"] && !ui.visible[buildPrefix ~ "row.number.storeys"]);
+
+    // A bad setting says why, and nothing is placed.
+    type("number.cell", "wide");
+    assert(status() == "Cell must be a number.", status());
+    controller.placeBuild([0, 0, 0], [8, 0, 6]);
+    assert(readText(file) == authored && status() == "Cell must be a number.");
+    type("number.cell", "2");
+    type("name", "hall");
+    assert(status() == "" && view.state.definition == "hall");
+    auto preview = controller.buildPreview([0, 0, 0], [8, 0, 6]);
+    controller.placeBuild([0, 0, 0], [8, 0, 6]);
+    assert(tagged("build:hall#1@") == preview.pieces.length && preview.pieces.length == 12 + 14 + 4, status());
+    string definition = buildPath(project, "project", "definitions", "hall.json");
+    assert(exists(definition) && readText(manifest).canFind("bluelava.physics"));
+    assert(ui.dropdownLabels[buildPrefix ~ "definition"] == ["hall", "New definition"]);
+    assert(view.refreshed.canFind("content://@scene:generated/hall/wall.x3d"));
+    string placed = readText(file);
+    assert(controller.undo() && readText(file) == authored && readText(manifest) == authoredManifest);
+    assert(!exists(definition) && !exists(buildPath(game, "scene", "generated", "hall", "wall.x3d")));
+    assert(controller.redo() && readText(file) == placed && exists(definition));
+
+    // A piece that was replaced by hand stays when the hall is generated with other settings, and so does what was
+    // added to a generated one.
+    auto mesh = controller.roomPalette().filter!(piece => piece.scene == "content://@scene:generated/hall/door.x3d").front;
+    assert(mesh.size == [2.0, 3, 0.2] && mesh.collision == "content://@collision:generated/hall/door.json");
+    RoomStroke stroke;
+    stroke.scene = mesh.scene;
+    stroke.size = mesh.size;
+    stroke.collision = mesh.collision;
+    stroke.mode = RoomMode.replace;
+    stroke.points = [[0, 0, 3]];
+    controller.commitRoom(stroke);
+    assert(tagged("build:hall#1@") == 29);
+    JSONValue replaced = entities().filter!(entity => entity["localId"].str == "build-hall-1-s0-v-0-1").front;
+    assert(replaced["components"][0]["properties"]["scene"].str == mesh.scene);
+    assert(replaced["components"][2]["properties"]["resource"].str == mesh.collision);
+    assert(replaced["components"][3]["properties"]["rotationY"].floating > 0.7);
+    auto edited = parseJSON(readText(file));
+    foreach (ref entity; edited["entities"].array)
+        if (entity["localId"].str == "build-hall-1-s0-post-1")
+        {
+            entity["tags"] = entity["tags"].array ~ JSONValue("mine");
+            entity["components"] = entity["components"].array ~
+                parseJSON(`{"typeIdentifier":"bluelava.scene.light","properties":{"intensity":3}}`);
+        }
+    write(file, edited.toString());
+    type("number.height", "4");
+    type("number.seed", "99");
+    press("again");
+    assert(status() == "Generated hall again in 1 place, 30 pieces.", status());
+    assert(tagged("build:hall#1@") == 29);
+    assert(entities().canFind(replaced));
+    JSONValue post = entities().filter!(entity => entity["localId"].str == "build-hall-1-s0-post-1").front;
+    assert(post["components"][3]["properties"]["translationY"].integer == 2);
+    assert(post["tags"].array.canFind(JSONValue("mine")) && post["components"].array.length == 5);
+    assert(readText(buildPath(game, "scene", "generated", "hall", "wall.x3d")).canFind(`size="2 4 0.2"`));
+    string again = readText(file);
+    press("again");
+    assert(readText(file) == again, "the same settings gave another result");
+
+    // A hall that was moved as a whole is generated again where it is now.
+    auto moved = parseJSON(again);
+    foreach (ref entity; moved["entities"].array)
+        foreach (ref component; "tags" in entity ? entity["components"].array : null)
+            if (component["typeIdentifier"].str == "bluelava.scene.transform")
+            {
+                auto x = "translationX" in component["properties"];
+                double value = x is null ? 0 : x.type == JSONType.integer ? x.integer : x.floating;
+                component["properties"]["translationX"] = value + 20;
+            }
+    write(file, moved.toString());
+    controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
+    controller.viewportCommand(ViewportCommand.reloadScene);
+    auto areas = controller.buildAreas();
+    assert(areas.length == 1 && areas[0].area.from == [20.0, 0, 0] && areas[0].area.to == [28.0, 0, 6]);
+    press("again");
+    assert(controller.buildAreas()[0].area.from == [20.0, 0, 0]);
+    choose("mode", 3);
+    string standing = readText(file);
+    controller.pickBuild(controller.buildAreas()[0]);
+    assert(tagged("build:") == 0 && entities().length == 2);
+    assert(controller.undo() && readText(file) == standing);
+
+    // Terrain: placed, painted with navigation, sculpted.
+    choose("tool", BuildTool.terrain + 1);
+    assert(view.state.tool == BuildTool.terrain && view.state.mode == 0 && view.state.cell == 1);
+    assert(ui.visible[buildPrefix ~ "row.terrain"] && !ui.visible[buildPrefix ~ "row.mesh.wall"]);
+    type("number.height", "6");
+    type("number.feature", "8");
+    type("number.slope", "30");
+    controller.placeBuild([-12, 0, -40], [12, 0, -20]);
+    string heights = buildPath(game, "terrain", "terrain-1.json");
+    string surface = buildPath(game, "scene", "terrain", "terrain-1.x3d");
+    auto ground = Terrain.parse(readText(heights));
+    assert(ground.field.columns == 25 && ground.field.rows == 21 && ground.walkableSlope == 30, status());
+    assert(readText(surface) == ground.scene());
+    controller.onUiEvent(buttonEvent(navPrefix ~ "toggle"));
+    assert(!view.state.open && view.overlay !is null, ui.texts[statusIdentifier]);
+    assert(view.overlay.ground == ground.field);
+    view.overlay.stroke([-10, -12], [10, 12]);
+    controller.onUiEvent(buttonEvent(navPrefix ~ "Cook & save"));
+    assert(view.overlay.cooked, ui.texts[navPrefix ~ "status"]);
+    size_t tiles = view.overlay.grid.tiles.length;
+    assert(tiles > 20 && tiles < 19 * 21, tiles.to!string);
+    foreach (cell; view.overlay.grid.tiles.byKey)
+    {
+        double height;
+        auto point = view.overlay.grid.point(cell);
+        assert(ground.field.heightAt(point, height) && point[1] == height && ground.walkable(point, 0.5));
+    }
+    auto report = (new ContentCooker).cookProject(project);
+    assert(report.ok && !report.diagnostics.length, report.diagnostics.to!string);
+
+    string navigated = readText(file);
+    controller.onUiEvent(buttonEvent(modelerRoomToolIdentifier));
+    assert(view.state.open && view.overlay is null && view.state.tool == BuildTool.terrain);
+    auto shown = controller.buildTerrains();
+    assert(shown.length == 1 && shown[0].name == "terrain-1" && shown[0].terrain == ground);
+    auto sculpture = new SculptStroke(shown[0].terrain.field, SculptMode.raise, 3, 2);
+    sculpture.moveTo([0, 0, 0]);
+    shown[0].terrain.field = sculpture.field;
+    controller.sculptTerrain(shown[0], "Raise");
+    assert(status().canFind("navigation is out of date"), status());
+    assert(readText(file).canFind(`\"stale\":true`));
+    auto raised = Terrain.parse(readText(heights));
+    assert(raised.field == sculpture.field && readText(surface) == raised.scene());
+    foreach (reused; [false, true])
+    {
+        report = (new ContentCooker).cookProject(project);
+        assert(report.ok && report.diagnostics.length == 1 && !report.diagnostics[0].isError &&
+            report.diagnostics[0].message.canFind("terrain-1"), report.diagnostics.to!string);
+    }
+    controller.onUiEvent(buttonEvent(navPrefix ~ "toggle"));
+    assert(view.overlay !is null && !view.overlay.cooked);
+    controller.onUiEvent(buttonEvent(navPrefix ~ "Cook & save"));
+    assert(!readText(file).canFind("stale"));
+    controller.onUiEvent(buttonEvent(navPrefix ~ "toggle"));
+    assert(controller.undo() && readText(file).canFind("stale"));
+    assert(controller.undo() && readText(file) == navigated && readText(heights) == ground.json());
+    assert(readText(surface) == ground.scene());
+    assert(controller.redo() && Terrain.parse(readText(heights)) == raised);
+
+    // A new look keeps the sculpted heights and the navigation as they are, and another height stretches them.
+    controller.onUiEvent(buttonEvent(modelerRoomToolIdentifier));
+    string marked = readText(file);
+    type("color", "#FF0000");
+    press("apply");
+    auto red = Terrain.parse(readText(heights));
+    assert(red.field == raised.field && red.material.color == [1.0, 0, 0] && readText(file) == marked, status());
+    type("number.height", "12");
+    press("apply");
+    auto tall = Terrain.parse(readText(heights));
+    foreach (index, height; tall.field.heights)
+        assert(height == raised.field.heights[index] * 2);
+    press("again");
+    assert(Terrain.parse(readText(heights)).field != tall.field);
+
+    // A heightmap takes the place of the selected terrain's heights.
+    string picture = buildPath(root, "slope.r16");
+    write(picture, cast(const(ubyte)[]) [0, 0, 0, 0, 255, 255, 255, 255]);
+    press("import");
+    assert(ui.created[browseDialogIdentifier].modal.fileSelector.acceptsFile("slope.r16"));
+    closeSelector(ui, controller, picture);
+    assert(Terrain.parse(readText(heights)).field.heights == [0.0, 0, 12, 12], status());
+    assert(controller.undo());
+    choose("mode", buildModes(BuildTool.terrain).length);
+    controller.pickTerrain(controller.buildTerrains()[0]);
+    assert(!exists(heights) && !exists(surface) && !controller.buildTerrains().length, status());
+    assert(controller.undo() && exists(heights) && exists(surface));
+
+    // Deleting the terrain's entity takes its heights along with its surface, so that the project still cooks.
+    press("close");
+    {
+        import bluelava.designer.assets : EntityResources;
+        auto textured = Terrain.parse(readText(heights));
+        textured.material.texture = "grass.png";
+        string plain = readText(heights);
+        write(heights, textured.json());
+        scope (exit) write(heights, plain);
+        assert(EntityResources.scan(game).owners["asset/grass.png"].length == 1);
+    }
+    controller.viewportPick([controller.buildTerrains()[0].row], false, false);
+    controller.onUiEvent(buttonEvent(modelerDeleteIdentifier));
+    assert(!controller.buildTerrains().length && !exists(heights) && !exists(surface));
+    assert((new ContentCooker).cookProject(project).ok);
+    assert(controller.undo() && exists(heights) && exists(surface) && controller.buildTerrains().length == 1);
+    controller.onUiEvent(buttonEvent(modelerRoomToolIdentifier));
+
+    // The tools turn with the scene, and closing them gives the inspector back.
+    press("close");
+    assert(!view.state.open && ui.visible["designer.modeler.inspector"] && !ui.visible[buildPrefix ~ "panel"]);
+}
+
 // A registered component that has no Designer helper.
 unittest
 {

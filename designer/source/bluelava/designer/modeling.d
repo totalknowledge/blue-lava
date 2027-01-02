@@ -3,6 +3,7 @@
 
 module bluelava.designer.modeling;
 
+import bluelava.core.terrain : Heightfield;
 import bluelava.designer.projects : ProjectComposition;
 import bluelava.designer.edit_history : FileState;
 import bluelava.modules.ui.api : UiCapability, UiControlHandle, UiControlKind, UiStatus;
@@ -15,6 +16,8 @@ final class NavigationOverlay
     Route route;
     bool[Cell] allowed;
     bool cooked;
+    /// The ground that the grid lies on, or an empty one for a flat grid.
+    Heightfield ground;
     void delegate(Cell, Cell) stroke;
 }
 

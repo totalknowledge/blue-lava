@@ -502,7 +502,8 @@ struct EntityResources
         }
         bool present = paths.get(resourceId(file), null) == file;
         auto lower = property.toLower;
-        auto kind = file.startsWith("ui/") ? "Screen" :
+        auto kind = file.startsWith("terrain/") ? "Terrain" : file.startsWith("collision/") ? "Collision" :
+            file.startsWith("ui/") ? "Screen" :
             file.startsWith("audio/") ? "Audio" : file.startsWith("script/") ? "Script" :
             file.toLower.endsWith(".ttf") ? "TTF font" :
             lower.endsWith(".root.skin") ? "Background" : lower.canFind("skin") ? "SVG skin" :
@@ -553,6 +554,10 @@ struct EntityResources
         if (auto doc = file in documents)
         {
             if (file.startsWith("ui/", "script/")) walk(owner, *doc, file);
+            if (file.startsWith("terrain/") && doc.type == JSONType.object)
+                if (auto material = "material" in *doc)
+                    if (field(*material, "texture").length)
+                        visit(owner, "asset/" ~ field(*material, "texture"), property ~ ".texture");
             if (file.startsWith("asset/tiles/") && field(*doc, "image").length)
                 visit(owner, "asset/" ~ field(*doc, "image"), property ~ ".atlas");
             if (file.startsWith("asset/sprite-clips/") && doc.type == JSONType.object)
@@ -585,6 +590,12 @@ private string signature(string path)
     return toHexString(sha256Of(read(path))).idup;
 }
 
+/// The ground's heights and the generated colliders go with their surface, which the cooker compares with the heights.
+private bool disposable(string file)
+{
+    return file.startsWith("asset/", "scene/", "audio/", "script/", "terrain/", "collision/generated/") != 0;
+}
+
 private string receipt(string root, string file)
 {
     import std.digest.sha : sha256Of;
@@ -613,8 +624,12 @@ class ResourceEdit
         foreach (state; states)
         {
             string file = relativePath(state.path, root).replace("\\", "/");
-            if (file.endsWith(".json", ".gltf")) revisions[file] = state.text;
-            if (!state.exists && file.startsWith("audio/", "asset/", "scene/", "script/"))
+            if (file.endsWith(".json", ".gltf"))
+            {
+                try revisions[file] = state.content();
+                catch (Exception ex) { error = "Could not restore " ~ state.path ~ ": " ~ ex.msg; return false; }
+            }
+            if (!state.exists && disposable(file))
                 removed ~= file;
         }
         if (!removed.length) return true;
@@ -658,7 +673,7 @@ class ResourceEdit
             {
                 if (!exists(state.path) || (state.exists && !watched.canFind!(s => s.path == state.path))) continue;
                 auto file = relativePath(state.path, root).replace("\\", "/");
-                if (!file.startsWith("asset/", "scene/", "audio/", "script/") || file !in after.owners) continue;
+                if (!disposable(file) || file !in after.owners) continue;
                 auto marker = receipt(root, file);
                 if (exists(marker) && isSymlink(marker)) throw new Exception("Cannot use a linked import receipt.");
                 if (state.exists)

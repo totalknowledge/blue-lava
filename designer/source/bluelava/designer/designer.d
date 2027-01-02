@@ -22,7 +22,10 @@ import bluelava.designer.flow_notes : FlowNotes;
 import bluelava.designer.flow_panel : FlowCanvas, FlowPanel;
 import bluelava.designer.interface_designer;
 import bluelava.designer.modeling;
+import bluelava.designer.build;
+import bluelava.designer.build_edit;
 import bluelava.designer.room;
+import bluelava.designer.terrain;
 import bluelava.designer.tiles;
 import bluelava.designer.sprites;
 import bluelava.designer.timeline;
@@ -1174,7 +1177,7 @@ private UiControlDescription dialogShell(string identifier, string title, string
 }
 
 /// Drives the project list and the Build menu.
-final class DesignerController : UiEventListener, InputListener, DomainViewportListener, RoomEditor, InterfaceCanvasListener
+final class DesignerController : UiEventListener, InputListener, DomainViewportListener, RoomEditor, BuildEditor, InterfaceCanvasListener
 {
     private UiCapability ui;
     private FlowPanel flowPanel;
@@ -4750,15 +4753,19 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     }
 
     private void recordResources(EditHistory edits, string label, const FileState[] before,
-        ref EntityResources prior)
+        ref EntityResources prior, bool generated = false)
     {
         auto edit = importing is null ? new ResourceEdit(interfaceSourceRoot()) : importing;
         string root = interfaceSourceRoot();
         edits.canRestore = (const FileState[] states, out string error) =>
             ResourceEdit.safeRestore(root, states, error);
+        // Generated files stay Designer's own when they are generated again or sculpted.
+        if (generated)
+            foreach (state; before)
+                edit.watch(state.path);
         auto states = edit.finish(prior, before);
         foreach (state; states[before.length .. $]) edits.protectAssetPath(state.path);
-        cast(void) edits.record(label, states);
+        cast(void) edits.record(label, states, generated);
     }
 
     private ResourceUse[] assigned;
@@ -8749,6 +8756,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         EditHistory edits = shownPage == flowPageIdentifier ? flowHistory(backward) : pageHistory();
         string label;
         string error;
+        const(string)[] changing = edits is null ? null : edits.nextPaths(backward);
         if (edits is null || !(backward ? edits.undo(label, error) : edits.redo(label, error)))
         {
             showStatus(error.length != 0 ? error : backward ? "Nothing to undo." : "Nothing to redo.");
@@ -8766,7 +8774,14 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                     return false;
                 }
             }
+            refreshSceneFiles(changing);
             reloadComposition(null, null, CompositionNodeKind.manifest);
+            if (buildState.open)
+            {
+                readBuildDefinitions();
+                showBuild();
+                pushBuild();
+            }
         }
         else if (shownPage == inputPageIdentifier)
         {
@@ -8792,6 +8807,18 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         showStatus((backward ? "Undid " : "Redid ") ~ label ~ ".");
         return true;
+    }
+
+    /// Makes the viewport read scene files again that were written back.
+    private void refreshSceneFiles(const(string)[] paths)
+    {
+        string root = buildPath(composition.sourceRoot, "scene") ~ "/";
+        string[] resources;
+        foreach (path; paths)
+            if (path.replace("\\", "/").startsWith(root.replace("\\", "/")))
+                resources ~= "content://@scene:" ~ path[root.length .. $].replace("\\", "/");
+        if (viewport !is null && resources.length)
+            viewport.refreshResources(resources);
     }
 
     /// Reads the open interface file again after undo or redo, keeping the selected row.
@@ -9802,6 +9829,13 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         import std.digest : toHexString;
         import std.file : read;
         auto node = composition.nodes[row];
+        string terrain = terrainName(composition, row);
+        if (terrain.length)
+        {
+            // The place of the terrain and its color do not change where one can walk on it.
+            auto ground = readTerrain(terrain);
+            return toHexString(sha256Of(ground.field.json() ~ ground.walkableSlope.to!string)).idup;
+        }
         auto path = navigationFile();
         auto mesh = path.length && exists(path) ? toHexString(sha256Of(read(path))).idup : "";
         return mesh ~ selectedModelResource() ~ node.translation.to!string ~
@@ -9824,6 +9858,18 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
     }
 
+    /// Whether a field has another text than the one last used. Filling the fields reports changes too, and those
+    /// arrive later.
+    private bool navigationEdited()
+    {
+        foreach (key; navSettings)
+            if (fieldText(navPrefix ~ key) != navigationTexts.get(key, null))
+                return true;
+        return false;
+    }
+
+    private string[string] navigationTexts;
+
     private void refreshNavigation(bool cook)
     {
         import std.exception : enforce;
@@ -9837,6 +9883,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         foreach (key; navSettings)
         {
             string text = fieldText(navPrefix ~ key).strip;
+            navigationTexts[key] = fieldText(navPrefix ~ key);
             if (key == "basis") navData[key] = text;
             else
             {
@@ -9845,7 +9892,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 navData[key] = number;
             }
         }
-        auto grid = Navigation.paint(navData);
+        auto grid = followGround();
         draft.grid = grid;
         if (cook)
         {
@@ -9864,6 +9911,36 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             grid.hasStart && grid.hasGoal ? "Route " ~ draft.route.status : "Cooked · Set Start and End"));
     }
 
+    /// Paints the strokes. On a terrain the cells get the height of the ground, and ones that are too steep to walk
+    /// on are left out.
+    private Navigation followGround()
+    {
+        import std.exception : enforce;
+        navData.object.remove("ground");
+        auto grid = Navigation.paint(navData);
+        navigationDraft.ground = Heightfield.init;
+        string name = terrainName(composition, compositionEntity(composition, selectedNode));
+        if (!name.length)
+            return grid;
+        auto terrain = readTerrain(name);
+        enforce(grid.axis(2) == terrain.field.up, "The ground of this terrain needs the basis " ~
+            terrainBasis[terrain.field.up] ~ ".");
+        navigationDraft.ground = terrain.field;
+        JSONValue[] ground;
+        foreach (c; grid.tiles.keys.sort())
+        {
+            auto point = grid.point(c);
+            double height;
+            if (terrain.walkable(point, grid.step / 2) && terrain.field.heightAt(point, height))
+                ground ~= JSONValue([JSONValue(c[]), JSONValue(height)]);
+        }
+        navData["ground"] = ground;
+        return Navigation.paint(navData);
+    }
+
+    /// The grid axes and the normal of navigation on a terrain that rises along X, Y or Z.
+    private static immutable string[3] terrainBasis = ["yzx", "xzy", "xyz"];
+
     private void navigationAction(string action)
     {
         import std.exception : enforce;
@@ -9877,9 +9954,13 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if (action == "toggle")
         {
             enforce(cast(NavigationPainter) viewport !is null, "Open the live viewport to paint.");
+            closeBuild();
             navData = existing ? parseJSON(composition.nodes[index].properties["surface"].str) :
                 parseJSON(`{"basis":"xzy","unitMeters":1,"step":1,"elevation":0,"radius":0.25,
                     "height":1.8,"value":2,"strokes":[]}`);
+            string terrain = terrainName(composition, row);
+            if (!existing && terrain.length)
+                navData["basis"] = terrainBasis[readTerrain(terrain).field.up];
             fillingNavigation = true;
             scope (exit) fillingNavigation = false;
             foreach (key; navSettings)
@@ -9889,7 +9970,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             navTool = "Walk";
             cast(void) ui.setVisible(ui.findControl(navPrefix ~ "panel"), true);
             setField(navPrefix ~ "toggle", "Close navigation");
-            refreshNavigation(existing && "geometry" in navData && navData["geometry"].str == geometryStamp(row));
+            refreshNavigation(existing && "stale" !in navData && "geometry" in navData &&
+                navData["geometry"].str == geometryStamp(row));
             return;
         }
         if (navigationDraft is null) return;
@@ -9897,6 +9979,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             refreshNavigation(true);
             navData["geometry"] = geometryStamp(row);
+            navData.object.remove("stale");
             auto before = modelerSnapshot();
             string error;
             auto source = JSONValue(navData.toString());
@@ -9933,8 +10016,664 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             (navigationDraft.cooked ? "" : " · Stale"));
     }
 
+    // --- Build tools ---
+
+    private BuildState buildState;
+    /// The definition in the panel, for each tool, so that going back to a tool finds its settings again.
+    private BuildDefinition[BuildTool.max + 1] buildDrafts;
+    private BuildDefinition[] savedDefinitions;
+    private string[] buildMeshes;
+    /// Why the panel's settings cannot be used.
+    private string buildProblem;
+    private bool fillingBuild;
+    private string numberedDefinition;
+    private int numberedNext;
+    /// Terrains read before, by file, which are read again after the file changed.
+    private struct ReadTerrain
+    {
+        long modified;
+        Terrain terrain;
+    }
+    private ReadTerrain[string] readTerrains;
+
+    private ref BuildDefinition buildDraft()
+    {
+        return buildDrafts[buildState.tool];
+    }
+
+    void openBuild()
+    {
+        if (composition.nodes.length == 0)
+        {
+            showStatus("Open a project before building.");
+            return;
+        }
+        auto painter = cast(BuildPainter) viewport;
+        if (painter is null)
+        {
+            showStatus("Building needs the live viewport.");
+            return;
+        }
+        if (navigationDraft !is null)
+            closeNavigation();
+        readBuildDefinitions();
+        // Without a mesh to paint, the tools that make their own come first.
+        if (!buildState.open && buildState.tool == BuildTool.pieces && !hasPieces())
+            buildState.tool = BuildTool.room;
+        buildState.open = true;
+        showBuild();
+        if (!painter.build(buildState))
+        {
+            buildState.open = false;
+            showBuild();
+        }
+    }
+
+    /// Whether the project has a mesh other than the scenes that things are placed in.
+    private bool hasPieces()
+    {
+        string[] hosts;
+        foreach (node; composition.nodes)
+            if (node.kind == CompositionNodeKind.component && node.name == sceneInstanceComponentType &&
+                node.properties.type == JSONType.object)
+                if (auto scene = "scene" in node.properties)
+                    if (scene.type == JSONType.string)
+                        hosts ~= scene.str;
+        foreach (name; paintableMeshes())
+            if (!hosts.canFind("content://@scene:" ~ name))
+                return true;
+        return false;
+    }
+
+    private void closeBuild()
+    {
+        if (!buildState.open)
+            return;
+        buildState.open = false;
+        if (auto painter = cast(BuildPainter) viewport)
+            cast(void) painter.build(buildState);
+        showBuild();
+    }
+
+    void buildChanged(BuildState state)
+    {
+        bool tool = state.tool != buildState.tool;
+        buildState = state;
+        showBuild();
+        if (tool)
+            pushBuild();
+    }
+
+    void buildSnapping(SnapSettings settings)
+    {
+        projects.setSnapping(settings);
+        showSnapping();
+    }
+
+    /// Gives the viewport what the panel shows.
+    private void pushBuild()
+    {
+        if (auto painter = cast(BuildPainter) viewport)
+            if (buildState.open)
+                cast(void) painter.build(buildState);
+    }
+
+    private void readBuildDefinitions()
+    {
+        import std.algorithm : filter;
+        string[] problems;
+        savedDefinitions = readDefinitions(composition.sourceRoot, problems);
+        try
+            buildMeshes = roomMeshNames(composition.sourceRoot, modelerAssetExtensions)
+                .filter!(name => !name.startsWith("terrain/")).array;
+        catch (Exception ex)
+            problems ~= ex.msg;
+        if (problems.length)
+            showStatus("Could not read " ~ problems.join("; "));
+    }
+
+    /// The saved definitions of the tool in use.
+    private BuildDefinition[] toolDefinitions()
+    {
+        import std.algorithm : filter;
+        return savedDefinitions.filter!(saved => saved.tool == buildState.tool).array;
+    }
+
+    private BuildDefinition newDefinition(BuildTool tool)
+    {
+        import std.algorithm : any;
+        string base = buildToolNames[tool].toLower, name = base;
+        for (int number = 2; savedDefinitions.any!(saved => saved.name == name); ++number)
+            name = base ~ "-" ~ number.to!string;
+        return BuildDefinition.create(tool, name);
+    }
+
+    /// Shows the panel in place of the Property Inspector, with the controls that the tool and the mode use.
+    private void showBuild()
+    {
+        fillingBuild = true;
+        scope (exit) fillingBuild = false;
+        void visible(string name, bool shown)
+        {
+            cast(void) ui.setVisible(ui.findControl(buildPrefix ~ name), shown);
+        }
+        void choices(string name, const(string)[] labels, size_t chosen)
+        {
+            UiDropdownItem[] items;
+            foreach (index, label; labels)
+                items ~= UiDropdownItem(index + 1, 0, index + 1, label);
+            auto control = ui.findControl(buildPrefix ~ name);
+            cast(void) ui.setDropdownItems(control, items);
+            cast(void) ui.selectDropdownItem(control, chosen + 1);
+        }
+        visible("panel", buildState.open);
+        cast(void) ui.setVisible(ui.findControl("designer.modeler.inspector"), !buildState.open);
+        if (!buildState.open)
+            return;
+        bool generator = buildState.tool != BuildTool.pieces, terrain = buildState.tool == BuildTool.terrain;
+        bool sculpt = sculpts(buildState.tool, buildState.mode), defines = generator && !sculpt;
+        choices("tool", buildToolNames[], buildState.tool);
+        choices("mode", buildModes(buildState.tool), buildState.mode);
+        visible("row.radius", sculpt);
+        visible("row.strength", sculpt);
+        visible("row.definition", defines);
+        visible("settings", defines);
+        visible("spacer", !defines);
+        visible("row.save", defines);
+        visible("row.again", defines);
+        visible("row.terrain", defines && terrain);
+        setField(buildPrefix ~ "radius", completeNumber(buildState.radius));
+        setField(buildPrefix ~ "strength", completeNumber(buildState.strength));
+        setField(buildPrefix ~ "status", "");
+        if (!generator)
+            return;
+        if (!buildDraft.name.length)
+        {
+            auto saved = toolDefinitions();
+            buildDraft = saved.length ? copyOf(saved[0]) : newDefinition(buildState.tool);
+        }
+        auto draft = buildDraft;
+        string[] names;
+        size_t current = size_t.max;
+        foreach (saved; toolDefinitions())
+        {
+            if (saved.name == draft.name)
+                current = names.length;
+            names ~= saved.name;
+        }
+        if (current == size_t.max)
+        {
+            current = names.length;
+            names ~= draft.name ~ " (not saved)";
+        }
+        choices("definition", names ~ "New definition", current);
+        setField(buildPrefix ~ "name", draft.name);
+        foreach (field; buildFields)
+        {
+            visible("row.number." ~ field.key, field.used(buildState.tool));
+            if (field.used(buildState.tool))
+                setField(buildPrefix ~ "number." ~ field.key, completeNumber(draft[field.key]));
+        }
+        visible("row.style", terrain);
+        if (terrain)
+            choices("style", terrainStyles, draft.style);
+        bool covers = buildState.tool == BuildTool.room || buildState.tool == BuildTool.building;
+        visible("row.covered", covers);
+        cast(void) ui.setText(ui.findControl(buildPrefix ~ "covered"), buildState.tool == BuildTool.room ? "Ceiling" : "Roof");
+        setChecked(buildPrefix ~ "covered", draft.covered);
+        foreach (part; buildParts)
+        {
+            visible("row.mesh." ~ part, !terrain && (part != "floor" || covers));
+            if (terrain)
+                continue;
+            string chosen;
+            if (auto scene = part in draft.meshes)
+                chosen = *scene;
+            size_t index;
+            foreach (position, name; paintableMeshes())
+                if ("content://@scene:" ~ name == chosen)
+                    index = position + 1;
+            choices("mesh." ~ part, "Plain block" ~ paintableMeshes() ~
+                (index == 0 && chosen.length ? [chosen ~ " (missing)"] : null),
+                index == 0 && chosen.length ? paintableMeshes().length + 1 : index);
+        }
+        setField(buildPrefix ~ "color", colorText(draft.material.color));
+        setField(buildPrefix ~ "roughness", completeNumber(draft.material.roughness));
+        setField(buildPrefix ~ "texture", draft.material.texture);
+        setField(buildPrefix ~ "texture-size", completeNumber(draft.material.textureSize));
+        buildState.definition = draft.name;
+        buildState.cell = draft[terrain ? "spacing" : "cell"];
+        buildProblem = null;
+    }
+
+    /// The project's own meshes, without the ones that definitions generate.
+    private string[] paintableMeshes()
+    {
+        import std.algorithm : filter;
+        return buildMeshes.filter!(name => !name.startsWith(generatedFolder)).array;
+    }
+
+    private static BuildDefinition copyOf(BuildDefinition source)
+    {
+        auto copy = source;
+        copy.numbers = source.numbers.dup;
+        copy.meshes = source.meshes.dup;
+        return copy;
+    }
+
+    private static string colorText(const double[3] color)
+    {
+        import std.format : format;
+        import std.math : round;
+        return format("#%02X%02X%02X", cast(int) round(color[0] * 255), cast(int) round(color[1] * 255),
+            cast(int) round(color[2] * 255));
+    }
+
+    /// Reads the panel into the draft. Throws with the reason when its settings cannot be used.
+    private void readBuild()
+    {
+        import std.exception : enforce;
+        auto draft = copyOf(buildDraft);
+        double number(string name, string label)
+        {
+            double value;
+            try
+                value = fieldText(buildPrefix ~ name).strip.to!double;
+            catch (Exception)
+                throw new Exception(label ~ " must be a number.");
+            return value;
+        }
+        draft.name = fieldText(buildPrefix ~ "name").strip;
+        foreach (field; buildFields)
+            if (field.used(buildState.tool))
+                draft.numbers[field.key] = number("number." ~ field.key, field.label);
+        if (buildState.tool == BuildTool.terrain)
+            draft.style = cast(int) layoutChoice(buildPrefix ~ "style") - 1;
+        else
+        {
+            draft.covered = isChecked(buildPrefix ~ "covered");
+            auto meshes = paintableMeshes();
+            foreach (part; buildParts)
+            {
+                auto chosen = layoutChoice(buildPrefix ~ "mesh." ~ part);
+                // An item after the meshes stands for one that is missing, which stays as it is.
+                if (chosen <= 1)
+                    draft.meshes.remove(part);
+                else if (chosen - 2 < meshes.length)
+                    draft.meshes[part] = "content://@scene:" ~ meshes[chosen - 2];
+            }
+        }
+        string color = fieldText(buildPrefix ~ "color").strip;
+        // A color that was not touched keeps digits that the text does not show.
+        if (color != colorText(draft.material.color))
+        {
+            enforce(color.length == 7 && color[0] == '#', "Write the color as #RRGGBB.");
+            foreach (index, ref channel; draft.material.color)
+            {
+                try
+                    channel = color[1 + index * 2 .. 3 + index * 2].to!int(16) / 255.0;
+                catch (Exception)
+                    throw new Exception("Write the color as #RRGGBB.");
+            }
+        }
+        draft.material.roughness = number("roughness", "Roughness");
+        draft.material.texture = fieldText(buildPrefix ~ "texture").strip;
+        draft.material.textureSize = number("texture-size", "The tile size");
+        enforce(!draft.material.texture.length ||
+            exists(buildPath(composition.sourceRoot, "asset", draft.material.texture)),
+            "There is no " ~ draft.material.texture ~ " in the asset folder.");
+        draft.validate();
+        foreach (saved; savedDefinitions)
+            enforce(saved.name != draft.name || saved.tool == draft.tool,
+                draft.name ~ " is the name of a " ~ buildToolNames[saved.tool].toLower ~ " definition. Choose another.");
+        buildDraft = draft;
+    }
+
+    private void usableBuild()
+    {
+        import std.exception : enforce;
+        enforce(!buildProblem.length, buildProblem);
+    }
+
+    void nextDefinition()
+    {
+        auto saved = toolDefinitions();
+        if (!saved.length)
+        {
+            showStatus("Saved " ~ buildToolNames[buildState.tool].toLower ~ " definitions appear here. Place one first.");
+            return;
+        }
+        auto at = saved.countUntil!(item => item.name == buildDraft.name);
+        chooseDefinition(saved[(at + 1) % $]);
+    }
+
+    private void chooseDefinition(BuildDefinition definition)
+    {
+        buildDraft = copyOf(definition);
+        showBuild();
+        pushBuild();
+    }
+
+    /// Where the tools put things. Throws when the selection has no scene.
+    private BuildTarget buildTarget()
+    {
+        import std.exception : enforce;
+        BuildTarget target;
+        auto prefab = targetPrefab();
+        enforce(prefab != size_t.max && sceneHost(prefab).length,
+            "Select a prefab with a scene instance before building.");
+        target.prefab = composition.nodes[prefab].prefabPath;
+        target.host = sceneHost(prefab);
+        target.up = roomUpAxis();
+        return target;
+    }
+
+    BuildPlan buildPreview(Point from, Point to)
+    {
+        usableBuild();
+        auto target = buildTarget();
+        if (buildState.tool == BuildTool.terrain)
+        {
+            cast(void) terrainSamples(buildDraft["spacing"], from, to, target.up);
+            return BuildPlan.init;
+        }
+        if (numberedDefinition != buildDraft.name)
+        {
+            numberedNext = nextBuildNumber(composition, buildDraft.name);
+            numberedDefinition = buildDraft.name;
+        }
+        return BuildPlan.make(buildDraft, BuildArea(buildDraft.name, numberedNext, from, to, target.up));
+    }
+
+    /// Runs one change of the Build tools as one step to undo, and says what it did or why it did not.
+    private void changeBuild(string label, BuildChange delegate() change)
+    {
+        try
+        {
+            auto done = change();
+            recordResources(history(modelerHistoryKey()), label, done.before, resources, true);
+            numberedDefinition = null;
+            if (viewport !is null)
+                viewport.refreshResources(done.resources);
+            readBuildDefinitions();
+            // Saving a definition alone leaves the scene as it is.
+            if (done.prefab.length || done.resources.length)
+                reloadComposition(done.prefab, done.localId, done.localId.length ? CompositionNodeKind.entity :
+                    CompositionNodeKind.prefab);
+            if (buildState.open)
+                showBuild();
+            setField(buildPrefix ~ "status", done.message);
+            showStatus(done.message);
+        }
+        catch (Exception ex)
+        {
+            setField(buildPrefix ~ "status", ex.msg);
+            showStatus(ex.msg);
+        }
+    }
+
+    private Point[string] meshSizes()
+    {
+        Point[string] sizes;
+        foreach (item; roomPalette())
+            sizes[item.scene] = item.size;
+        return sizes;
+    }
+
+    void placeBuild(Point from, Point to)
+    {
+        changeBuild("Place " ~ buildDraft.name, {
+            usableBuild();
+            auto target = buildTarget();
+            if (buildState.tool != BuildTool.terrain)
+                return bluelava.designer.build_edit.placeBuild(composition, target, buildDraft, from, to, meshSizes());
+            Point center;
+            center[] = (from[] + to[]) / 2;
+            return addTerrain(composition, target, buildDraft, generatedTerrain(buildDraft, from, to, target.up), center);
+        });
+    }
+
+    BuiltArea[] buildAreas()
+    {
+        import std.algorithm : filter;
+        bool[string] shown;
+        auto domain = viewportDomain();
+        foreach (node; composition.nodes)
+            if (node.kind == CompositionNodeKind.prefab && node.parent == domain)
+                shown[node.prefabPath] = true;
+        return builtAreas(composition).filter!(built => built.prefab in shown).array;
+    }
+
+    private Terrain readTerrain(string name)
+    {
+        import std.file : timeLastModified;
+        auto path = terrainFile(composition.sourceRoot, name);
+        auto modified = timeLastModified(path).stdTime;
+        if (auto known = path in readTerrains)
+            if (known.modified == modified)
+                return known.terrain;
+        auto terrain = Terrain.parse(readText(path));
+        readTerrains[path] = ReadTerrain(modified, terrain);
+        return terrain;
+    }
+
+    TerrainSurface[] buildTerrains()
+    {
+        TerrainSurface[] surfaces;
+        foreach (row; terrainRows(composition, viewportDomain()))
+        {
+            TerrainSurface surface;
+            surface.row = row;
+            surface.name = terrainName(composition, row);
+            try
+                surface.terrain = readTerrain(surface.name);
+            catch (Exception ex)
+            {
+                showStatus("Could not read the terrain " ~ surface.name ~ ": " ~ ex.msg);
+                continue;
+            }
+            surfaces ~= surface;
+        }
+        return surfaces;
+    }
+
+    /// The definition that made something: the one in the panel when it has that name, with its latest settings.
+    private BuildDefinition definitionNamed(string name)
+    {
+        import std.exception : enforce;
+        if (buildDraft.name == name)
+        {
+            usableBuild();
+            return buildDraft;
+        }
+        foreach (saved; savedDefinitions)
+            if (saved.name == name)
+                return saved;
+        throw new Exception(name.length ? "The definition " ~ name ~ " is not in the project's definitions folder." :
+            "No definition made this.");
+    }
+
+    void pickBuild(BuiltArea area)
+    {
+        bool again = buildState.mode == 1;
+        changeBuild((again ? "Generate again " : "Erase ") ~ area.area.definition, () => again ?
+            regenerateBuild(composition, definitionNamed(area.area.definition), meshSizes(), area.tag) :
+            eraseBuild(composition, area));
+    }
+
+    void pickTerrain(TerrainSurface surface)
+    {
+        bool erase = buildState.mode + 1 == buildModes(BuildTool.terrain).length;
+        changeBuild((erase ? "Erase " : "Generate again ") ~ surface.name, () => erase ?
+            eraseTerrain(composition, rowFromViewport(surface.row)) :
+            updateTerrains(composition, definitionNamed(surface.terrain.definition), [surface.name], false));
+    }
+
+    void sculptTerrain(TerrainSurface surface, string label)
+    {
+        changeBuild(label ~ " " ~ surface.name, () => changeTerrain(composition, surface.name, surface.terrain,
+            "Sculpted " ~ surface.name ~ "."));
+    }
+
+    /// A heightmap becomes the heights of the selected terrain, or a new terrain in the middle of the scene.
+    private void importHeights(string path)
+    {
+        changeBuild("Import " ~ baseName(path), {
+            import std.exception : enforce;
+            usableBuild();
+            auto target = buildTarget();
+            auto row = selectedNode < composition.nodes.length ? compositionEntity(composition, selectedNode) :
+                size_t.max;
+            string name = terrainName(composition, row);
+            auto terrain = name.length ? readTerrain(name) : Terrain.init;
+            terrain.field = importHeightmap(path, buildDraft["spacing"], buildDraft["height"],
+                name.length ? terrain.field.up : target.up);
+            if (!name.length)
+                return addTerrain(composition, target, buildDraft, terrain, [0, 0, 0]);
+            terrain.height = buildDraft["height"];
+            return changeTerrain(composition, name, terrain, "Imported " ~ baseName(path) ~ " into " ~ name ~ ".");
+        });
+    }
+
+    private void buildAction(string action)
+    {
+        import std.exception : enforce;
+        switch (action)
+        {
+            case "close": closeBuild(); return;
+            case "save":
+                changeBuild("Save " ~ buildDraft.name, {
+                    usableBuild();
+                    return storeDefinition(composition, buildDraft);
+                });
+                return;
+            case "seed":
+                import std.random : uniform;
+                setField(buildPrefix ~ "number.seed", uniform(1, 1_000_000).to!string);
+                editedBuild();
+                return;
+            case "again":
+                changeBuild("Generate again " ~ buildDraft.name, {
+                    usableBuild();
+                    return buildState.tool == BuildTool.terrain ? updateTerrains(composition, buildDraft,
+                        terrainsOf(composition, buildDraft.name), false) :
+                        regenerateBuild(composition, buildDraft, meshSizes());
+                });
+                return;
+            case "apply":
+                changeBuild("Apply " ~ buildDraft.name, {
+                    usableBuild();
+                    return updateTerrains(composition, buildDraft, terrainsOf(composition, buildDraft.name), true);
+                });
+                return;
+            case "import":
+                openSelector("Choose a heightmap", UiFileSelectorMode.file, composition.sourceRoot,
+                    heightmapExtensions, (string path) => importHeights(path));
+                return;
+            case "texture-choose":
+                openSelector("Choose a texture", UiFileSelectorMode.file, buildPath(composition.sourceRoot, "asset"),
+                    imageExtensions, (string path) {
+                        import std.path : relativePath;
+                        string file = relativePath(path, buildPath(composition.sourceRoot, "asset")).replace("\\", "/");
+                        if (file.startsWith("../") || file.canFind(':'))
+                        {
+                            setField(buildPrefix ~ "status", "Choose an image in the project's asset folder.");
+                            return;
+                        }
+                        setField(buildPrefix ~ "texture", file);
+                        editedBuild();
+                    });
+                return;
+            default: return;
+        }
+    }
+
+    /// Takes over what was typed or chosen in the panel.
+    private void editedBuild()
+    {
+        buildProblem = null;
+        try
+        {
+            readBuild();
+            buildState.definition = buildDraft.name;
+            buildState.cell = buildDraft[buildState.tool == BuildTool.terrain ? "spacing" : "cell"];
+            numberedDefinition = null;
+            pushBuild();
+        }
+        catch (Exception ex)
+            buildProblem = ex.msg;
+        setField(buildPrefix ~ "status", buildProblem);
+    }
+
+    private bool handleBuildEvent(const UiEvent event)
+    {
+        if (!event.controlIdentifier.startsWith(buildPrefix))
+            return false;
+        if (fillingBuild)
+            return true;
+        string name = event.controlIdentifier[buildPrefix.length .. $];
+        if (event.kind == UiEventKind.dropdownSelectionChanged && event.itemId != 0)
+        {
+            if (name == "tool" && event.itemId <= buildToolNames.length)
+            {
+                buildState.tool = cast(BuildTool) (event.itemId - 1);
+                buildState.mode = 0;
+                showBuild();
+                pushBuild();
+                return true;
+            }
+            if (name == "mode" && event.itemId <= buildModes(buildState.tool).length)
+            {
+                buildState.mode = cast(int) event.itemId - 1;
+                showBuild();
+                pushBuild();
+                return true;
+            }
+            if (name == "definition")
+            {
+                auto saved = toolDefinitions();
+                if (event.itemId <= saved.length)
+                    chooseDefinition(saved[event.itemId - 1]);
+                else if (!saved.canFind!(item => item.name == buildDraft.name) && event.itemId == saved.length + 1)
+                    showBuild();
+                else
+                    chooseDefinition(newDefinition(buildState.tool));
+                return true;
+            }
+            editedBuild();
+            return true;
+        }
+        if (name == "radius" || name == "strength")
+        {
+            if (event.kind != UiEventKind.textChanged)
+                return true;
+            double value;
+            try
+                value = fieldText(event.controlIdentifier).strip.to!double;
+            catch (Exception)
+            {
+            }
+            if (!(value > 0) || !(value < double.infinity))
+            {
+                setField(buildPrefix ~ "status", "The brush needs a " ~ name ~ " above 0.");
+                return true;
+            }
+            (name == "radius" ? buildState.radius : buildState.strength) = value;
+            setField(buildPrefix ~ "status", "");
+            pushBuild();
+            return true;
+        }
+        if (event.kind == UiEventKind.textChanged || event.kind == UiEventKind.checkboxChanged)
+            editedBuild();
+        else if (event.kind == UiEventKind.activated)
+            buildAction(name);
+        return true;
+    }
+
     private bool handleModelerEvent(const UiEvent event)
     {
+        if (handleBuildEvent(event))
+            return true;
         if (event.controlIdentifier == attachSearch && event.kind == UiEventKind.textChanged)
         {
             filterAttachments(fieldText(attachSearch));
@@ -9954,7 +10693,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             {
                 if (event.kind == UiEventKind.activated && !navSettings.canFind(event.controlIdentifier[navPrefix.length .. $]))
                     navigationAction(event.controlIdentifier[navPrefix.length .. $]);
-                else if (event.kind == UiEventKind.textChanged && !fillingNavigation && navigationDraft !is null)
+                else if (event.kind == UiEventKind.textChanged && !fillingNavigation && navigationDraft !is null &&
+                    navigationEdited())
                     refreshNavigation(false);
             }
             catch (Exception ex)
@@ -10134,9 +10874,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 return true;
             case modelerRoomToolIdentifier:
                 showGameCamera(false);
-                auto painter = cast(RoomPainter) viewport;
-                if (painter !is null)
-                    painter.nextRoomPiece();
+                openBuild();
                 return true;
             case modelerFrameIdentifier:
                 showGameCamera(false);
@@ -14780,8 +15518,13 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         JSONValue dimensions;
         if (composition.sourceRoot.length && exists(kit) && isFile(kit))
             dimensions = parseJSON(readText(kit));
+        string[] problems;
+        auto definitions = readDefinitions(composition.sourceRoot, problems);
         foreach (key; roomMeshNames(composition.sourceRoot, modelerAssetExtensions))
         {
+            // The ground is not a piece, and its tool changes it.
+            if (key.startsWith("terrain/"))
+                continue;
             RoomPiece item;
             item.scene = "content://@scene:" ~ key;
             item.thumbnail = buildPath(root, key) ~ ".png";
@@ -14798,9 +15541,27 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                         item.size[i] = length;
                     }
                 }
+            if (key.startsWith(generatedFolder))
+                generatedPiece(key, definitions, item);
             scenes ~= item;
         }
         return scenes;
+    }
+
+    /// The size and the collision of a piece that a definition generates, so that it can be painted by hand too.
+    private void generatedPiece(string key, BuildDefinition[] definitions, ref RoomPiece item)
+    {
+        auto parts = key.split("/");
+        if (parts.length != 3)
+            return;
+        string file = stripExtension(parts[2]);
+        int up = file.endsWith("-x") ? 0 : file.endsWith("-z") ? 2 : 1;
+        string part = up == 1 ? file : file[0 .. $ - 2];
+        foreach (definition; definitions)
+            if (definition.name == parts[1] && definition.tool != BuildTool.terrain)
+                item.size = partSize(partBoxes(definition, part, up));
+        if (exists(buildPath(composition.sourceRoot, "collision", stripExtension(key) ~ ".json")))
+            item.collision = "content://@collision:" ~ stripExtension(key) ~ ".json";
     }
 
     void commitRoom(RoomStroke stroke)
@@ -14809,7 +15570,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         auto prefab = targetPrefab();
         if (prefab == size_t.max || !sceneHost(prefab).length)
         {
-            showStatus("Select a prefab with a scene instance before painting.");
+            showStatus("Select a prefab with a scene instance before building.");
             return;
         }
         string path = composition.nodes[prefab].prefabPath;

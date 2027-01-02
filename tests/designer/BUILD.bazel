@@ -44,3 +44,40 @@ d_test(
     linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"]),
     tags = ["manual"],
 )
+
+# Uses the Build tools with a pointer and a keyboard. It needs a display too.
+d_test(
+    name = "build_window_test",
+    srcs = ["build_window_test.d"],
+    deps = [
+        "//core:bluelava_core",
+        "//designer:designer",
+        "//designer:designer_viewport",
+        "//integrations/sulfur:bluelava_sulfur",
+        "//modules/graphics:graphics_api",
+        "//modules/graphics:graphics_sulfur",
+        "//modules/input:input_api",
+        "//modules/input:input_sulfur",
+        "//modules/scene:scene_api",
+        "//modules/scene:scene_presentation_api",
+        "//modules/scene:scene_presentation_sulfur",
+        "//modules/scene:scene_sulfur",
+        "//modules/ui:ui_api",
+        "//modules/ui:ui_sulfur",
+        "//modules/window:window_api",
+        "//modules/window:window_sulfur",
+        "@sulfur_sdk//:sulfur_format_x3d",
+    ],
+    data = [
+        ":windows_runtime_dlls",
+        "//resources:builtin",
+        "@sulfur_sdk//:sulfur_embed_workers",
+        "@sulfur_sdk//:sulfur_format_audio_runfiles",
+        "@sulfur_sdk//:sulfur_format_x3d_runfiles",
+        "@sulfur_sdk//:sulfur_graphics_runfiles",
+        "@sulfur_sdk//:sulfur_ui_runfiles",
+        "@sulfur_sdk//:sulfur_window_runfiles",
+    ],
+    linkopts = elf_linkopts(["-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib"]),
+    tags = ["manual"],
+)
