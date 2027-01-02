@@ -25,7 +25,7 @@ import bluelava.designer.timeline;
 import bluelava.modules.cutscene.api : transformProperties, TransformKey, KeyInterpolation, sampleKeys;
 import core.time : MonoTime;
 import bluelava.designer.pages;
-import bluelava.designer.player_link : PlayerLink, RunInput, scriptName, scriptResource;
+import bluelava.designer.player_link : LinkedKey, LinkedValue, PlayerLink, RunInput, scriptName, scriptResource;
 import bluelava.designer.particles;
 import bluelava.designer.projects : CompositionNode, CompositionNodeKind, EntityClipboard, EntityEdit, ModFilesystemAccess,
     ModHostApis, ModScriptAccess,
@@ -69,6 +69,7 @@ import bluelava.modules.input.api : InputActionDefinition, InputActionPhase, Inp
     InputControlInfo, InputControlKind, InputDeviceClassification, InputDeviceEvent, InputDeviceInfo,
     InputFailure, InputListener, InputModifier, InputStatus, canonicalControlName;
 import bluelava.modules.ui.api;
+import bluelava.modules.ui.rows : UiRow, UiRowList;
 import std.algorithm.comparison : min;
 import std.algorithm.iteration : map;
 import std.algorithm.searching : canFind, countUntil, endsWith, findSplit, startsWith;
@@ -1432,7 +1433,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     void onUiEvent(const UiEvent event)
     {
-        if (handleEditMenuEvent(event))
+        if (handleEditMenuEvent(event) || handleInspectionEvent(event))
         {
             return;
         }
@@ -2180,6 +2181,130 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             " from " ~ activeTarget.label : "");
     }
 
+    private bool inspecting;
+    private UiRowList liveInstances, liveValues;
+    private LinkedKey[ulong] liveKeys;
+    private ulong[LinkedKey] liveIds;
+    /// The value being edited and the instance it was chosen on.
+    private LinkedKey editedInstance;
+    private string editedComponent, editedProperty, shownEditMessage;
+
+    private void showInspection()
+    {
+        const run = player.run();
+        if (!run.connected && inspecting)
+            inspecting = false;
+        cast(void) ui.setVisible(ui.findControl(runInspect ~ "panel"), inspecting);
+        if (!inspecting && liveInstances.shown.length == 0 && liveValues.shown.length == 0)
+            return;
+        UiRow[] rows;
+        ulong identify(LinkedKey key)
+        {
+            if (auto known = key in liveIds)
+                return *known;
+            // Domains and instances get ids of their own, which stay while the run lasts.
+            const ulong id = (1UL << 40) + liveIds.length + 1;
+            liveIds[key] = id;
+            liveKeys[id] = key;
+            return id;
+        }
+        foreach (domain; run.domains)
+        {
+            const ulong parent = identify(LinkedKey(domain.domain));
+            rows ~= UiRow(parent, 0, domain.text, UiCollectionItemFlag.branch);
+            foreach (instance; domain.instances)
+                rows ~= UiRow(identify(instance.key), parent, instance.text);
+        }
+        liveInstances.ui = liveValues.ui = ui;
+        liveInstances.control = ui.findControl(runInspect ~ "instances");
+        liveValues.control = ui.findControl(runInspect ~ "values");
+        liveInstances.show(rows);
+        rows = null;
+        foreach (value; run.inspection.values)
+            rows ~= UiRow(value.id, value.parent, value.text, value.branch ? UiCollectionItemFlag.branch : 0);
+        liveValues.show(rows);
+        if (!run.connected)
+        {
+            liveIds = null;
+            liveKeys = null;
+        }
+        void line(string identifier, string text)
+        {
+            setField(runInspect ~ identifier, text);
+            cast(void) ui.setVisible(ui.findControl(runInspect ~ identifier), text.length != 0);
+        }
+        line("more", run.moreInstances == 0 ? null : run.moreInstances.to!string ~
+            " more. Type in the filter to find them.");
+        line("clock", run.inspection.clock.length != 0 ? run.inspection.clock : "Select a domain or an instance.");
+        line("title", run.inspection.title);
+
+        if (run.inspection.key != editedInstance)
+            editedProperty = null;
+        const value = editedValue();
+        cast(void) ui.setVisible(ui.findControl(runInspect ~ "edit"), value.property.length != 0);
+        foreach (identifier; ["value", "apply"])
+            cast(void) ui.setVisible(ui.findControl(runInspect ~ identifier), value.editable);
+        setField(runInspect ~ "property", value.title);
+        line("hint", value.hint);
+        const bool own = value.property.length != 0 && run.inspection.editedComponent == value.component &&
+            run.inspection.editedProperty == value.property;
+        const string message = own ? run.inspection.editMessage : null;
+        // The field takes the value the instance really holds.
+        if (message != shownEditMessage && own && run.inspection.editApplied)
+            setField(runInspect ~ "value", value.input);
+        shownEditMessage = message;
+        line("result", message);
+    }
+
+    private LinkedValue editedValue()
+    {
+        if (editedProperty.length != 0)
+            foreach (value; player.run().inspection.values)
+                if (value.component == editedComponent && value.property == editedProperty)
+                    return value;
+        return LinkedValue.init;
+    }
+
+    private bool handleInspectionEvent(const ref UiEvent event)
+    {
+        if (!event.controlIdentifier.startsWith(runInspect))
+            return false;
+        const string name = event.controlIdentifier[runInspect.length .. $];
+        if (event.kind == UiEventKind.activated && name == "toggle")
+        {
+            inspecting = !inspecting;
+            cast(void) player.inspect(inspecting, fieldText(runInspect ~ "filter").strip());
+            showInspection();
+        }
+        else if (event.kind == UiEventKind.activated && (name == "apply" || name == "value"))
+        {
+            if (editedValue().editable)
+                cast(void) player.edit(editedInstance, editedComponent, editedProperty,
+                    fieldText(runInspect ~ "value"));
+        }
+        else if (event.kind == UiEventKind.textChanged && name == "filter" && inspecting)
+            cast(void) player.inspect(true, event.text.strip());
+        else if (event.kind == UiEventKind.collectionSelectionChanged || event.kind == UiEventKind.collectionActivated)
+        {
+            if (name == "instances")
+            {
+                if (auto key = event.itemId in liveKeys)
+                    cast(void) player.select(*key);
+            }
+            else if (name == "values")
+                foreach (value; player.run().inspection.values)
+                    if (value.id == event.itemId && (value.component != editedComponent || value.property != editedProperty))
+                    {
+                        editedInstance = player.run().inspection.key;
+                        editedComponent = value.component;
+                        editedProperty = value.property;
+                        setField(runInspect ~ "value", value.input);
+                        showInspection();
+                    }
+        }
+        return true;
+    }
+
     private bool profileVisible;
     private string[] profileLines;
 
@@ -2214,6 +2339,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     {
         const run = player.run();
         showLinkedProfile();
+        showInspection();
         cast(void) ui.setVisible(ui.findControl(runLiveIdentifier), run.connected);
         showBreakpoints();
         if (!run.connected)

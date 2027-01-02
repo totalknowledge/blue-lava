@@ -2,12 +2,15 @@
 // Copyright (c) 2026 Bryan Patrick Coleman
 
 /// Connects a development Player to the Designer that started it, which shows how the run stands and has the same
-/// controls. Live instances and variables stay in the overlay. Commands arrive on standard input and the
-/// state leaves on standard output, one JSON object a line. Each line of state starts with a control character,
+/// controls. Script variables stay in the overlay. Commands arrive on standard input and the state leaves on
+/// standard output, one JSON object a line. Each line of state starts with a control character,
 /// so the Designer can tell it from what the game prints.
 module bluelava.player.development.link;
 
 import bluelava.player.development.debugger : ScriptStep;
+import bluelava.player.development.describe;
+import bluelava.player.development.editing : PropertyEdit;
+import bluelava.player.development.inspector : InstanceKey, matches;
 import bluelava.player.development.session : DevelopmentSession;
 import core.sync.mutex : Mutex;
 import core.thread : Thread;
@@ -22,6 +25,8 @@ enum char linkMark = '\x1e';
 enum linkVersion = 1;
 /// The longest command that can arrive.
 private enum size_t maximumCommandLength = 64 * 1_024;
+/// The most instances sent at once. The filter finds the others.
+private enum size_t maximumInstances = 500;
 
 final class DesignerLink
 {
@@ -32,12 +37,20 @@ final class DesignerLink
     private bool closed;
     /// The Designer keeps its breakpoints between runs, so it speaks first.
     private bool breakpointsKnown;
+    /// Names this run. A command that was meant for an earlier one carries another name.
+    package string run;
+    /// Instances are sent while the Designer shows them.
+    private bool inspecting;
+    private string filter;
 
     this(DevelopmentSession session)
     {
         this.session = session;
+        import std.uuid : randomUUID;
+
+        run = randomUUID().toString();
         commandReader();
-        JSONValue start = ["version": JSONValue(linkVersion), "overlay": JSONValue(session.request.overlay)];
+        JSONValue start = ["version": JSONValue(linkVersion), "run": JSONValue(run), "overlay": JSONValue(session.request.overlay)];
         send("started", start);
     }
 
@@ -45,7 +58,7 @@ final class DesignerLink
     void refresh()
     {
         foreach (line; takeCommands())
-            if (execute(session, line))
+            if (!inspect(line) && execute(session, line))
                 breakpointsKnown = true;
         const now = MonoTime.currTime;
         if (closed || session.revision() == seen || now - refreshed < 50.msecs)
@@ -57,6 +70,43 @@ final class DesignerLink
         if (breakpointsKnown)
             send("breakpoints", describeBreakpoints(session));
         send("capture", describeCapture(session));
+        if (inspecting)
+        {
+            send("instances", describeInstances(session, filter));
+            send("inspection", describeInspection(session));
+        }
+    }
+
+    /// Carries out a command about live instances. False for any other command.
+    package bool inspect(string line)
+    {
+        try
+        {
+            auto command = parseJSON(line);
+            switch (command["command"].str)
+            {
+            case "inspect":
+                inspecting = command["on"].boolean;
+                filter = command["filter"].str;
+                session.changed();
+                return true;
+            case "select":
+                if (command["run"].str == run)
+                    session.select(instanceOf(command));
+                return true;
+            case "edit":
+                auto wanted = PropertyEdit(instanceOf(command), command["component"].str, command["property"].str,
+                    command["text"].str);
+                if (command["run"].str == run)
+                    session.edit(wanted);
+                else
+                    session.refuseEdit(wanted, "It was meant for an earlier run.");
+                return true;
+            default:
+            }
+        }
+        catch (Exception) {}
+        return false;
     }
 
     void close()
@@ -214,6 +264,63 @@ bool execute(DevelopmentSession session, string line)
     }
     catch (Exception) {}
     return false;
+}
+
+private InstanceKey instanceOf(const JSONValue command)
+{
+    return InstanceKey(command["domain"].get!ulong, command["entity"].get!ulong, command["generation"].get!uint);
+}
+
+package JSONValue describeInstances(DevelopmentSession session, string filter)
+{
+    JSONValue[] domains;
+    size_t count;
+    foreach (domain; session.domains())
+    {
+        JSONValue[] instances;
+        foreach (row; domain.instances)
+            if (matches(row, filter) && ++count <= maximumInstances)
+                instances ~= JSONValue(["entity": JSONValue(row.key.entity),
+                    "generation": JSONValue(row.key.generation), "text": JSONValue(row.name ~ "  #" ~
+                    row.key.entity.to!string ~ (row.active ? "" : "  (inactive)"))]);
+        domains ~= JSONValue(["domain": JSONValue(domain.id), "text": JSONValue(domain.identifier ~ "  (" ~
+            domain.instances.length.to!string ~ ", " ~ domain.state ~ ", " ~ describeMode(domain.mode) ~ ")"),
+            "instances": JSONValue(instances)]);
+    }
+    return JSONValue(["domains": JSONValue(domains),
+        "more": JSONValue(count > maximumInstances ? count - maximumInstances : 0)]);
+}
+
+package JSONValue describeInspection(DevelopmentSession session)
+{
+    auto domain = session.selectedDomain();
+    auto details = session.details();
+    const key = session.selected();
+    const edit = session.lastEdit();
+    JSONValue[] rows;
+    if (details !is null)
+        foreach (row; describeInstance(session.engine(), *details))
+        {
+            JSONValue sent = ["id": JSONValue(row.id), "parent": JSONValue(row.parent), "text": JSONValue(row.text),
+                "branch": JSONValue(row.branch)];
+            if (row.property.length != 0)
+            {
+                const editor = describeEditor(details, row.component, row.property);
+                sent["component"] = row.component;
+                sent["property"] = row.property;
+                sent["title"] = editor.title;
+                sent["hint"] = editor.hint;
+                sent["input"] = editor.input;
+                sent["editable"] = editor.editable;
+            }
+            rows ~= sent;
+        }
+    return JSONValue(["domain": JSONValue(key.domain), "entity": JSONValue(key.entity),
+        "generation": JSONValue(key.generation), "title": JSONValue(details is null ? "" : details.name ~ "  #" ~
+        key.entity.to!string), "clock": JSONValue(domain is null ? "" : describeClock(*domain, session.paused())),
+        "rows": JSONValue(rows), "editedComponent": JSONValue(edit.edit.component),
+        "editedProperty": JSONValue(edit.edit.property), "editApplied": JSONValue(edit.applied),
+        "editMessage": JSONValue(edit.message)]);
 }
 
 private JSONValue describeRun(DevelopmentSession session)

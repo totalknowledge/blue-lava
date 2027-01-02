@@ -26,10 +26,55 @@ struct ScriptBreakpoint
     int line;
 }
 
+/// A live instance as the run names it. Without an entity it names the domain.
+struct LinkedKey
+{
+    ulong domain;
+    ulong entity;
+    uint generation;
+}
+
+struct LinkedInstance
+{
+    LinkedKey key;
+    string text;
+}
+
+struct LinkedDomain
+{
+    ulong domain;
+    string text;
+    LinkedInstance[] instances;
+}
+
+/// One line about the selected instance. A line with a `property` can be chosen, to edit it or to read why not.
+struct LinkedValue
+{
+    ulong id, parent;
+    string text;
+    bool branch;
+    string component, property;
+    string title, hint, input;
+    bool editable;
+}
+
+/// What the run reports about its selection.
+struct LinkedInspection
+{
+    LinkedKey key;
+    string title, clock;
+    LinkedValue[] values;
+    /// The outcome of the last edit. The message is empty without one.
+    string editedComponent, editedProperty, editMessage;
+    bool editApplied;
+}
+
 /// How the connected run stands.
 struct LinkedRun
 {
     bool connected;
+    /// Names this run, so that a command meant for it cannot reach the next one.
+    string token;
     bool paused;
     ulong steps;
     /// A script stopped at a breakpoint or after a step.
@@ -43,6 +88,10 @@ struct LinkedRun
     string notice;
     /// Why each script that cannot stop at breakpoints cannot.
     string[string] unsupported;
+    /// Live instances that match the filter, and how many more there are.
+    LinkedDomain[] domains;
+    size_t moreInstances;
+    LinkedInspection inspection;
 }
 
 final class PlayerLink
@@ -128,6 +177,8 @@ final class PlayerLink
             case "started":
                 state = LinkedRun.init;
                 state.connected = true;
+                if (auto token = "run" in value)
+                    state.token = token.str;
                 sendBreakpoints();
                 break;
             case "run":
@@ -160,6 +211,22 @@ final class PlayerLink
                     foreach (row; value["breakdown"].array) state.breakdown ~= row.str;
                 }
                 break;
+            case "instances":
+                LinkedDomain[] domains;
+                foreach (domain; value["domains"].array)
+                {
+                    auto listed = LinkedDomain(domain["domain"].get!ulong, domain["text"].str);
+                    foreach (instance; domain["instances"].array)
+                        listed.instances ~= LinkedInstance(LinkedKey(listed.domain, instance["entity"].get!ulong,
+                            instance["generation"].get!uint), instance["text"].str);
+                    domains ~= listed;
+                }
+                state.moreInstances = value["more"].get!size_t;
+                state.domains = domains;
+                break;
+            case "inspection":
+                state.inspection = readInspection(value);
+                break;
             case "ended":
                 state = LinkedRun.init;
                 break;
@@ -172,6 +239,75 @@ final class PlayerLink
         {
             return false;
         }
+    }
+
+    private static LinkedInspection readInspection(JSONValue value)
+    {
+        LinkedInspection read;
+        read.key = LinkedKey(value["domain"].get!ulong, value["entity"].get!ulong, value["generation"].get!uint);
+        read.title = value["title"].str;
+        read.clock = value["clock"].str;
+        foreach (row; value["rows"].array)
+        {
+            LinkedValue line;
+            line.id = row["id"].get!ulong;
+            line.parent = row["parent"].get!ulong;
+            line.text = row["text"].str;
+            line.branch = row["branch"].boolean;
+            if ("property" in row)
+            {
+                line.component = row["component"].str;
+                line.property = row["property"].str;
+                line.title = row["title"].str;
+                line.hint = row["hint"].str;
+                line.input = row["input"].str;
+                line.editable = row["editable"].boolean;
+            }
+            read.values ~= line;
+        }
+        read.editedComponent = value["editedComponent"].str;
+        read.editedProperty = value["editedProperty"].str;
+        read.editApplied = value["editApplied"].boolean;
+        read.editMessage = value["editMessage"].str;
+        return read;
+    }
+
+    /// Asks for the live instances whose name or prefab contains `filter`, or for no more of them.
+    bool inspect(bool on, string filter)
+    {
+        if (!on)
+        {
+            state.domains = null;
+            state.moreInstances = 0;
+            state.inspection = LinkedInspection.init;
+        }
+        return sendObject(["command": JSONValue("inspect"), "on": JSONValue(on), "filter": JSONValue(filter)]);
+    }
+
+    bool select(LinkedKey key)
+    {
+        return sendObject(withKey("select", key));
+    }
+
+    /// Asks the run to change a value of a live instance. The run checks it and reports the outcome.
+    bool edit(LinkedKey key, string component, string property, string text)
+    {
+        auto command = withKey("edit", key);
+        command["component"] = component;
+        command["property"] = property;
+        command["text"] = text;
+        return sendObject(command);
+    }
+
+    private JSONValue[string] withKey(string command, LinkedKey key)
+    {
+        return ["command": JSONValue(command), "run": JSONValue(state.token), "domain": JSONValue(key.domain),
+            "entity": JSONValue(key.entity), "generation": JSONValue(key.generation)];
+    }
+
+    private bool sendObject(JSONValue[string] command)
+    {
+        return state.connected && input !is null && input.sendLine(JSONValue(command).toString());
     }
 
     /// Sends a command without arguments, such as `pause`.
@@ -272,6 +408,20 @@ unittest
     assert(link.send("resume") && parseJSON(input.lines[2])["command"].str == "resume");
     assert(link.receive("\x1e{broken\n\x1e{\"kind\":\"ended\"}\n", changed).length == 0);
     assert(!link.run().connected && !link.run().paused && link.breakpoints().length == 1);
+
+    // A command about an instance names the run that showed it.
+    assert(!link.select(LinkedKey(2, 7, 3)) && input.lines.length == 3);
+    cast(void) link.receive("\x1e{\"kind\":\"started\",\"version\":1,\"run\":\"first\"}\n" ~
+        "\x1e{\"kind\":\"instances\",\"more\":4,\"domains\":[{\"domain\":2,\"text\":\"level\",\"instances\":[" ~
+        "{\"entity\":7,\"generation\":3,\"text\":\"Crate\"}]}]}\n", changed);
+    assert(link.run().domains[0].instances[0] == LinkedInstance(LinkedKey(2, 7, 3), "Crate"));
+    assert(link.run().moreInstances == 4);
+    assert(link.edit(LinkedKey(2, 7, 3), "body", "mass", "4"));
+    auto sent = parseJSON(input.lines[$ - 1]);
+    assert(sent["run"].str == "first" && sent["entity"].get!ulong == 7 && sent["text"].str == "4");
+    // Another run does not take over what the last one showed.
+    cast(void) link.receive("\x1e{\"kind\":\"started\",\"version\":1,\"run\":\"second\"}\n", changed);
+    assert(link.run().domains.length == 0 && link.run().inspection == LinkedInspection.init);
 
     assert(scriptResource("project/game/script/field.js") == "game://@script:field.js");
     assert(scriptResource("game\\script\\ai\\guard.js") == "game://@script:ai/guard.js");

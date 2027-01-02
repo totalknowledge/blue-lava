@@ -109,6 +109,12 @@ alias TypeDestroy = void function(void* instance);
 alias TypeInitPlacement = void function(void* instance);
 alias TypeDestructPlacement = void function(void* instance);
 
+struct EnumerationMember
+{
+    string name;
+    long value;
+}
+
 struct PropertyDescriptor
 {
     string identifier;
@@ -134,6 +140,8 @@ struct PropertyDescriptor
     double minimum;
     bool hasMaximum;
     double maximum;
+    /// The values an enumeration property can take, in declaration order. Empty when the owner did not say.
+    EnumerationMember[] members;
     PropertyRead read;
     PropertyWrite write;
     PropertyValidate validate;
@@ -592,6 +600,9 @@ private PropertyDescriptor makeProperty(T, string fieldName)()
     descriptor.valueKind = kindOf!Field();
     descriptor.size = Field.sizeof;
     descriptor.alignment = Field.alignof;
+    static if (is(Field == enum) && is(Field : long))
+        static foreach (member; __traits(allMembers, Field))
+            descriptor.members ~= EnumerationMember(member, cast(long) __traits(getMember, Field, member));
 
     bool isEditable;
     bool isReadOnly;
