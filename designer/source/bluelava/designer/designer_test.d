@@ -512,11 +512,11 @@ unittest
     assert((projectMenu.dropdownItems[3].flags & UiDropdownItemFlag.disabled) != 0);
     assert((projectMenu.dropdownItems[4].flags & UiDropdownItemFlag.disabled) != 0);
     auto edit = findDescription(root, editMenuIdentifier);
-    assert(edit !is null && edit.dropdownItems.length == 4);
-    foreach (index, label; ["Cut", "Copy", "Paste", "Select all"])
+    assert(edit !is null && edit.dropdownItems.length == 6);
+    foreach (index, label; ["Undo", "Redo", "Cut", "Copy", "Paste", "Select all"])
     {
         assert(edit.dropdownItems[index].label == label, label);
-        assert(edit.dropdownItems[index].shortcut == ["Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+A"][index], label);
+        assert(edit.dropdownItems[index].shortcut == ["Ctrl+Z", "Ctrl+Y", "Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+A"][index], label);
         assert((edit.dropdownItems[index].flags & UiDropdownItemFlag.disabled) != 0, label);
     }
     foreach (identifier; [statusIdentifier, inputStatusIdentifier, scriptHandlerStatusIdentifier,
@@ -648,6 +648,7 @@ unittest
         tiers.children[2].text == "Embedded / X3D");
     assert(findDescription(root, "designer.script.trust").placement.width.value > 280);
     assert(findDescription(root, scriptEditorIdentifier).textField.multiline);
+    assert(findDescription(root, scriptEditorIdentifier).textField.documentHistory);
 
     auto created = findDescription(root, newDialogIdentifier);
     assert(created.kind == UiControlKind.modal);
@@ -2505,6 +2506,73 @@ unittest
     assert(ui.texts[scriptDetailsIdentifier].canFind("Language: X3D."));
     assert(ui.chosenTab == scriptTrustEmbeddedTabIdentifier);
     assert(ui.texts[scriptTrustContextIdentifier].canFind("Embedded / X3D"));
+
+    // Switching back restores the unsaved buffer. Selection motion alone adds no edit.
+    controller.onUiEvent(buttonEvent(moduleScriptIdentifier));
+    controller.onUiEvent(buttonEvent(flowScriptsIdentifier));
+    opened.itemId = scriptId;
+    controller.onUiEvent(opened);
+    assert(ui.texts[scriptEditorIdentifier] == "// edited\n");
+    ui.fieldEdits[scriptEditorIdentifier] = UiTextEdit.paste;
+    void sendScriptEvent(UiEventKind kind, string identifier, ulong item = 0)
+    {
+        UiEvent event;
+        event.kind = kind;
+        event.controlIdentifier = identifier;
+        event.control = ui.findControl(identifier);
+        event.itemId = item;
+        controller.onUiEvent(event);
+    }
+    sendScriptEvent(UiEventKind.focusGained, scriptEditorIdentifier);
+    void changeText(string text, size_t anchor, size_t caret)
+    {
+        ui.texts[scriptEditorIdentifier] = text;
+        ui.textSelections[scriptEditorIdentifier] = [anchor, caret];
+        controller.onUiEvent(edited);
+    }
+    changeText("abc", 3, 3);
+    ui.textSelections[scriptEditorIdentifier] = [3, 1];
+    sendScriptEvent(UiEventKind.textSelectionChanged, scriptEditorIdentifier);
+    changeText("aPasted", 7, 7);
+    controller.onUiEvent(buttonEvent(scriptSaveIdentifier));
+    assert(!ui.enabled[scriptSaveIdentifier]);
+    changeText("a", 1, 1);
+    sendScriptEvent(UiEventKind.focusLost, scriptEditorIdentifier);
+    sendScriptEvent(UiEventKind.focusGained, editMenuIdentifier);
+    assert(ui.dropdownEnabled[editMenuIdentifier] == ["Undo", "Paste"]);
+    sendScriptEvent(UiEventKind.dropdownAction, editMenuIdentifier, editUndoItem);
+    assert(ui.texts[scriptEditorIdentifier] == "aPasted" && !ui.enabled[scriptSaveIdentifier]);
+    assert(ui.textSelections[scriptEditorIdentifier] == [7, 7]);
+    InputActionState key;
+    key.phase = InputActionPhase.pressed;
+    key.action = "designer.edit.undo";
+    sendScriptEvent(UiEventKind.focusGained, scriptEditorIdentifier);
+    controller.onInputAction(key);
+    assert(ui.texts[scriptEditorIdentifier] == "abc" && ui.enabled[scriptSaveIdentifier]);
+    assert(ui.textSelections[scriptEditorIdentifier] == [3, 1]);
+    assert(readText(buildPath(project, "project", "game", "script", "src", "start.d")) == "aPasted");
+    sendScriptEvent(UiEventKind.focusGained, editMenuIdentifier);
+    assert(ui.dropdownEnabled[editMenuIdentifier] == ["Undo", "Redo", "Paste"]);
+    sendScriptEvent(UiEventKind.dropdownAction, editMenuIdentifier, editRedoItem);
+    assert(!ui.enabled[scriptSaveIdentifier]);
+    changeText("branch", 6, 6);
+    assert(!controller.redo());
+    opened.itemId = sceneId;
+    controller.onUiEvent(opened);
+    assert(!controller.undo());
+    opened.itemId = scriptId;
+    controller.onUiEvent(opened);
+    assert(ui.texts[scriptEditorIdentifier] == "branch" && controller.undo());
+    assert(ui.texts[scriptEditorIdentifier] == "aPasted");
+    ui.fieldEdits[scriptHandlerNameIdentifier] = UiTextEdit.paste;
+    sendScriptEvent(UiEventKind.focusGained, scriptHandlerNameIdentifier);
+    key.action = "designer.edit.redo";
+    controller.onInputAction(key);
+    assert(ui.texts[scriptEditorIdentifier] == "aPasted");
+
+    sendScriptEvent(UiEventKind.focusGained, scriptEditorIdentifier);
+    controller.onInputAction(key);
+    assert(ui.texts[scriptEditorIdentifier] == "branch");
 
     // New Script flow from an empty project: validate, refuse overwrite, create, edit, save, reopen.
     string emptyRoot = scratchDirectory("empty-script-project");
@@ -7213,6 +7281,19 @@ unittest
     input.dispatch("designer.canvas.delete");
     assert(controller.openInterface().nodes.length == 3);
     assert(controller.openInterface().findIdentifier("second-copy") == size_t.max);
+
+    // Script commands with no active document leave the canvas deletion on its own stack.
+    assert(input.registeredActions["designer.edit.undo"].allowDuringTextInput);
+    assert(input.registeredActions["designer.edit.redo"].allowDuringTextInput);
+    controller.onUiEvent(buttonEvent(moduleScriptIdentifier));
+    controller.onUiEvent(buttonEvent(flowScriptsIdentifier));
+    input.dispatch("designer.edit.undo");
+    assert(controller.openInterface().nodes.length == 3);
+    controller.onUiEvent(buttonEvent(moduleDesignerIdentifier));
+    input.dispatch("designer.edit.undo");
+    assert(controller.openInterface().nodes.length == 4);
+    input.dispatch("designer.edit.redo");
+    assert(controller.openInterface().nodes.length == 3);
 
     foreach (key; ["c", "v"])
     {

@@ -225,6 +225,8 @@ private struct SulfurControl
 private enum uint keyUp = 103;
 private enum uint keyDown = 108;
 private enum uint keyA = 30;
+private enum uint keyY = 21;
+private enum uint keyZ = 44;
 private enum uint keyX = 45;
 private enum uint keyC = 46;
 private enum uint keyV = 47;
@@ -4615,9 +4617,31 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         }
     }
 
+    // Global input actions run before the toolkit. A document editor must not also
+    // apply the native field's history, which belongs to the reused widget.
+    private bool documentHistoryKey(const(sulfur_input_event)* event)
+    {
+        if (nativeInput is null || (event.kind != SULFUR_INPUT_KEY_PRESSED &&
+            event.kind != SULFUR_INPUT_KEY_REPEATED) || !(event.modifiers & SULFUR_INPUT_MOD_CONTROL))
+            return false;
+        UiControlHandle focused;
+        if (focusedControl(focused) != UiStatus.success || !focused.isValid())
+            return false;
+        auto field = focused.value in controls;
+        if (field is null || !field.textConfiguration.documentHistory)
+            return false;
+        sulfur_input_control key;
+        if (sulfur_input_control_get(nativeInput, event.device_id, event.control_index, &key) != SULFUR_STATUS_SUCCESS)
+            return false;
+        uint code = key.meaning != 0 ? key.meaning : key.native_code;
+        return code == keyZ || (code == keyY && !(event.modifiers & SULFUR_INPUT_MOD_SHIFT));
+    }
+
     private static extern(C) sulfur_event_flow handleToolkitInput(const(void)* payload, void* user)
     {
         auto self = cast(SulfurUiModule) user;
+        if (self.documentHistoryKey(cast(const(sulfur_input_event)*) payload))
+            return SULFUR_EVENT_STOP;
         bool handled;
         if (self.ui !is null)
             cast(void) sulfur_ui_handle_input(self.ui, cast(sulfur_input_event*) payload, &handled);
@@ -5627,6 +5651,12 @@ unittest
     bool handled;
     assert(sulfur_ui_handle_input(provider.ui, &undo, &handled) == SULFUR_STATUS_SUCCESS && handled);
     assert(textOf(field) == "name");
+    assert(provider.focusControl(field) == UiStatus.success);
+    assert(!provider.documentHistoryKey(&undo));
+    provider.controls[field.value].textConfiguration.documentHistory = true;
+    assert(provider.documentHistoryKey(&undo));
+    provider.controls[field.value].textConfiguration.documentHistory = false;
+
     assert(provider.setTextSelection(field, 0, 1) == UiStatus.success);
     assert(provider.insertText(field, "sea g") == UiStatus.success && textOf(field) == "sea game");
     assert(sulfur_ui_handle_input(provider.ui, &undo, &handled) == SULFUR_STATUS_SUCCESS && handled);
