@@ -837,6 +837,7 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, RoomPainte
                         return true;
                     }
                     brush.mode = RoomMode.paint;
+                    brush.normal = editor.roomUpAxis();
                     roomActive = true;
                     grid.release();
                     selectRoomPiece(0);

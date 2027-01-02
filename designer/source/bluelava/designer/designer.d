@@ -13772,11 +13772,27 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         reloadComposition(node.prefabPath, node.localId, CompositionNodeKind.component, node.componentIndex);
     }
 
+    int roomUpAxis()
+    {
+        auto prefab = targetPrefab();
+        if (prefab == size_t.max) return 1;
+        auto host = sceneHost(prefab);
+        foreach (node; composition.nodes)
+        {
+            if (node.kind != CompositionNodeKind.component || node.name != sceneInstanceComponentType ||
+                node.prefabPath != composition.nodes[prefab].prefabPath ||
+                node.parent >= composition.nodes.length || composition.nodes[node.parent].localId != host ||
+                node.properties.type != JSONType.object) continue;
+            auto up = "upAxis" in node.properties;
+            // SceneAxis encodes each positive/negative pair consecutively.
+            if (up && up.type == JSONType.integer && up.integer >= 1 && up.integer <= 6)
+                return cast(int)((up.integer - 1) / 2);
+        }
+        return 1;
+    }
+
     RoomPiece[] roomPalette()
     {
-        import std.file : dirEntries, SpanMode;
-        import std.path : extension, relativePath;
-        import std.algorithm : canFind;
         import std.path : dirName;
         import std.math : isFinite;
         import std.json : parseJSON;
@@ -13786,30 +13802,26 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         JSONValue dimensions;
         if (composition.sourceRoot.length && exists(kit) && isFile(kit))
             dimensions = parseJSON(readText(kit));
-        if (composition.sourceRoot.length && exists(root))
-            foreach (entry; dirEntries(root, SpanMode.depth))
-                if (entry.isFile && modelerAssetExtensions.canFind(extension(entry.name).toLower))
+        foreach (key; roomMeshNames(composition.sourceRoot, modelerAssetExtensions))
+        {
+            RoomPiece item;
+            item.scene = "content://@scene:" ~ key;
+            item.thumbnail = buildPath(root, key) ~ ".png";
+            if (dimensions.type == JSONType.object)
+                if (auto size = key in dimensions)
                 {
-                    string key = relativePath(entry.name, root).replace("\\", "/");
-                    RoomPiece item;
-                    item.scene = "content://@scene:" ~ key;
-                    item.thumbnail = entry.name ~ ".png";
-                    if (dimensions.type == JSONType.object)
-                        if (auto size = key in dimensions)
-                        {
-                            if (size.type != JSONType.array || size.array.length != 3)
-                                throw new Exception("Expected [width, height, depth] for " ~ key);
-                            foreach (i, value; size.array)
-                            {
-                                double length = value.toString.to!double;
-                                if (!isFinite(length) || length <= 0)
-                                    throw new Exception("Invalid room dimensions for " ~ key);
-                                item.size[i] = length;
-                            }
-                        }
-                    scenes ~= item;
+                    if (size.type != JSONType.array || size.array.length != 3)
+                        throw new Exception("Expected [width, height, depth] for " ~ key);
+                    foreach (i, value; size.array)
+                    {
+                        double length = value.toString.to!double;
+                        if (!isFinite(length) || length <= 0)
+                            throw new Exception("Invalid room dimensions for " ~ key);
+                        item.size[i] = length;
+                    }
                 }
-        scenes.sort!"a.scene < b.scene";
+            scenes ~= item;
+        }
         return scenes;
     }
 
