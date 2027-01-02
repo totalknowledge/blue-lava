@@ -1842,6 +1842,21 @@ private UiEvent buttonEvent(string identifier)
     return event;
 }
 
+private void pickAttachment(DesignerController controller, FakeUi ui, string query,
+    string relationship = "", string name = "")
+{
+    controller.onUiEvent(buttonEvent(entityAdd));
+    ui.texts[attachSearch] = query;
+    UiEvent search;
+    search.controlIdentifier = attachSearch;
+    search.kind = UiEventKind.textChanged;
+    controller.onUiEvent(search);
+    assert(ui.itemsByControl[attachList].length, query);
+    ui.texts[attachRelation] = relationship;
+    ui.texts[attachName] = name;
+    controller.onUiEvent(dialogEvent(attachDialog));
+}
+
 private UiEvent dialogEvent(string identifier)
 {
     UiEvent event;
@@ -2334,7 +2349,8 @@ unittest
     assert(picker.initialDirectory == buildPath(clonedGame, "asset"));
     closeSelector(ui, controller, buildPath(clonedGame, "asset", "backgrounds", "sea floor.svg"));
     assert(controller.openInterface().background() == "content://@asset:backgrounds/sea floor.svg");
-    assert(contents(clone).length == files.length);
+    // Saving the previously unowned screen adds its prefab, without duplicating the artwork.
+    assert(contents(clone).length == files.length + 1);
     controller.canvasSelected(1);
     size_t playSound = ui.dropdownLabels[buttonActionField].countUntil("Play sound…");
     UiEvent action;
@@ -4387,8 +4403,8 @@ unittest
 
     openDesigner();
     selectRow("Buoy");
-    assert(ui.texts[modelerAudioSourceIdentifier] == "Add audio source");
-    controller.onUiEvent(buttonEvent(modelerAudioSourceIdentifier));
+    assert(ui.visible[entityAdd]);
+    pickAttachment(controller, ui, "Audio source");
     assert(component(0)["typeIdentifier"].str == "bluelava.audio.source");
     JSONValue manifest = parseJSON(readText(manifestPath));
     assert(manifest["optionalCapabilities"].array.canFind(JSONValue("bluelava.audio")));
@@ -4398,7 +4414,7 @@ unittest
     assert(manifest["requiredCapabilities"].array.length == 1 && manifest["custom"]["keep"].array.length == 2);
 
     // The new source is selected and shows every setting, with the runtime's defaults.
-    assert(ui.texts[modelerAudioSourceIdentifier] == "Remove audio source");
+    assert(ui.visible[entityRemove]);
     assert(ui.created[field(sound)].kind == UiControlKind.dropdown);
     assert(ui.created[field(sound)].dropdownItems.length == 3);
     assert(ui.created[field(sound)].dropdownItems[0].label == "None");
@@ -4441,9 +4457,9 @@ unittest
 
     // One source for each entity: adding again selects it.
     selectRow("Buoy");
-    controller.onUiEvent(buttonEvent(modelerAudioSourceIdentifier));
+    pickAttachment(controller, ui, "Audio source");
     assert(readText(prefabPath) == good && ui.texts[statusIdentifier] == "Buoy already has an audio source.");
-    assert(ui.texts[modelerAudioSourceIdentifier] == "Remove audio source");
+    assert(ui.visible[entityRemove]);
 
     // Everything is there after reopening, and a sound whose file is gone is named.
     openDesigner();
@@ -4456,17 +4472,23 @@ unittest
     assert(readText(prefabPath) == good);
 
     // Removing leaves the entity's other components, and undo brings the source back.
-    controller.onUiEvent(buttonEvent(modelerAudioSourceIdentifier));
+    controller.onUiEvent(buttonEvent(entityRemove));
     assert(component(0)["typeIdentifier"].str == "bluelava.scene.mount");
     assert(controller.undo() && readText(prefabPath) == good);
 
     // With a domain selected the source goes on an entity of its own, also from the Add dialog.
     selectRow("Domain: Dock");
-    controller.onUiEvent(buttonEvent(modelerAudioSourceIdentifier));
+    controller.onUiEvent(buttonEvent(modelerAddButtonIdentifier));
+    UiEvent soundChoice;
+    soundChoice.kind = UiEventKind.collectionSelectionChanged;
+    soundChoice.controlIdentifier = modelerAddKindsIdentifier;
+    soundChoice.itemId = 900_000 + modelerAddAudioSource;
+    controller.onUiEvent(soundChoice);
+    controller.onUiEvent(dialogEvent(modelerAddDialogIdentifier));
     JSONValue entity = parseJSON(readText(prefabPath))["entities"].array[1];
     assert(entity["name"].str == "Sound" && entity["localId"].str == "sound");
     assert(entity["components"].array[0]["typeIdentifier"].str == "bluelava.audio.source");
-    assert(ui.texts[modelerAudioSourceIdentifier] == "Remove audio source");
+    assert(ui.visible[entityRemove]);
     assert(controller.undo() && readText(prefabPath) == good);
     assert(parseJSON(readText(prefabPath))["note"].str == "mine");
 
@@ -4475,7 +4497,7 @@ unittest
     write(manifestPath, originalManifest);
     openDesigner();
     selectRow("Buoy");
-    controller.onUiEvent(buttonEvent(modelerAudioSourceIdentifier));
+    pickAttachment(controller, ui, "Audio source");
     assert(controller.undo() && readText(prefabPath) == original && readText(manifestPath) == originalManifest);
 }
 
@@ -4530,7 +4552,8 @@ unittest
     {
         foreach (id; ui.itemsByControl[modelerHierarchyIdentifier])
         {
-            if (ui.items[id].text == text)
+            if (ui.items[id].text == text &&
+                (!text.startsWith("physics.") || ui.items[ui.items[id].parentId].text == "Crate"))
             {
                 UiEvent selection;
                 selection.kind = UiEventKind.collectionSelectionChanged;
@@ -4593,8 +4616,7 @@ unittest
 
     openDesigner();
     selectRow("Crate");
-    assert(ui.texts[modelerDynamicBodyIdentifier] == "Add dynamic body");
-    controller.onUiEvent(buttonEvent(modelerDynamicBodyIdentifier));
+    pickAttachment(controller, ui, "Dynamic body");
     assert(hasComponent("crate", physicsBodyComponentType) && hasComponent("crate", physicsColliderComponentType));
     assert(component("crate", physicsBodyComponentType)["properties"]["motion"].integer ==
         cast(long) PhysicsMotion.dynamicBody);
@@ -4603,9 +4625,14 @@ unittest
     assert(component("crate", transformComponentType)["properties"]["authority"].str == "physics");
     assert(component("crate", physicsBodyComponentType)["properties"]["y"].integer == 3);
     assert(parseJSON(readText(manifestPath))["optionalCapabilities"].array.canFind(JSONValue("bluelava.physics")));
-    assert(ui.texts[modelerDynamicBodyIdentifier] == "Remove dynamic body");
-
-    controller.onUiEvent(buttonEvent(modelerDynamicBodyIdentifier));
+    assert(ui.texts[entityRemove] == "Remove body and collider");
+    selectRow("physics.collider");
+    controller.onUiEvent(buttonEvent(entityRemove));
+    assert(hasComponent("crate", physicsColliderComponentType));
+    assert(ui.texts[statusIdentifier].canFind("together"));
+    selectRow("physics.body");
+    controller.onUiEvent(buttonEvent(entityRemove));
+    assert(!hasComponent("crate", physicsColliderComponentType));
     assert(!hasComponent("crate", physicsBodyComponentType));
     assert(component("crate", transformComponentType)["properties"]["authority"].str == "gameplay");
     assert(controller.undo() && hasComponent("crate", physicsBodyComponentType));
@@ -4636,7 +4663,13 @@ unittest
 
     // A collider with no body is reported before Run.
     selectRow("Crate");
-    controller.onUiEvent(buttonEvent(modelerDynamicBodyIdentifier));
+    // Simulate a prefab edited outside the Inspector. The Inspector removes the pair together.
+    import bluelava.designer.projects : removeComponent;
+    size_t bodyIndex;
+    foreach (i, c; parseJSON(readText(prefabPath))["entities"][1]["components"].array)
+        if (c["typeIdentifier"].str == physicsBodyComponentType) bodyIndex = i;
+    assert(removeComponent(prefabPath, "crate", bodyIndex, error), error);
+    openDesigner();
     assert(!hasComponent("crate", physicsBodyComponentType) && hasComponent("crate", physicsColliderComponentType));
     controller.startDesignerCommand(DesignerCommand.run);
     assert(ui.texts[statusIdentifier].canFind("collider without a physics body"), ui.texts[statusIdentifier]);
@@ -5316,11 +5349,12 @@ unittest
     choose(buildPath(root, "other.svg"));
     assert(readText(prefabPath) == withSvg && ui.texts[statusIdentifier].canFind("viewport"));
 
-    // Clearing shows the plain quad and keeps the artwork files.
+    // Clearing removes only the last project copy. Undo restores it alongside the binding.
     controller.onUiEvent(buttonEvent(modelerArtworkClearIdentifier));
     assert(mounted() == "content://@scene:designer/quad-2d.x3d");
     assert(exists(buildPath(game, "scene", "designer", "quad-2d.x3d")));
-    assert(exists(buildPath(game, "asset", "artwork", "fish.svg")));
+    assert(!exists(buildPath(game, "asset", "artwork", "fish.svg")));
+    assert(exists(buildPath(root, "fish.svg")) && !exists(buildPath(game, "asset", "artwork", "other.svg")));
     assert(ui.texts[modelerArtworkNameIdentifier] == "None" && modelerArtworkImageIdentifier !in ui.created);
     assert(controller.undo() && readText(prefabPath) == withSvg);
 }
@@ -5558,7 +5592,13 @@ unittest
 
     // Undo in the Domain Modeler puts back an older manifest but keeps the input definitions in it.
     controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
-    controller.onUiEvent(buttonEvent(modelerAudioSourceIdentifier));
+    controller.onUiEvent(buttonEvent(modelerAddButtonIdentifier));
+    UiEvent soundChoice;
+    soundChoice.kind = UiEventKind.collectionSelectionChanged;
+    soundChoice.controlIdentifier = modelerAddKindsIdentifier;
+    soundChoice.itemId = 900_000 + modelerAddAudioSource;
+    controller.onUiEvent(soundChoice);
+    controller.onUiEvent(dialogEvent(modelerAddDialogIdentifier));
     assert(readText(manifestPath).canFind("bluelava.audio"));
     assert(controller.undo() && !readText(manifestPath).canFind("bluelava.audio"));
     assert(readText(manifestPath).canFind("content://@input:controls"));
@@ -6394,8 +6434,8 @@ unittest
     controller.onUiEvent(buttonEvent(buttonStyleEdit));
     controller.onUiEvent(buttonEvent(buttonStylePrefix ~ "normal.clear"));
     controller.onUiEvent(dialogEvent(buttonStyleDialog));
-    assert(readText(menu.path) == original && exists(imported));
-    assert(controller.undo() && controller.openInterface().buttonSkin(1, "normal") == reference);
+    assert(readText(menu.path) == original && !exists(imported) && exists(external));
+    assert(controller.undo() && controller.openInterface().buttonSkin(1, "normal") == reference && exists(imported));
 }
 
 unittest
@@ -6840,7 +6880,9 @@ unittest
     write(svg, artwork ~ "\n");
     choose(svg);
     assert(controller.openInterface().background() == "content://@asset:backgrounds/sea floor-2.SVG");
-    assert(readText(imported) == artwork);
+    assert(!exists(imported) && exists(svg));
+    assert(controller.undo() && readText(imported) == artwork);
+    assert(controller.redo() && !exists(imported));
 
     import std.file : copy;
     string png = buildPath(assets, "fish.png");
@@ -10386,8 +10428,9 @@ unittest
         assert(false, key);
     }
     select("Room");
-    assert(readText(path) == original && ui.visible[editEffects]);
-    controller.onUiEvent(buttonEvent(editEffects));
+    assert(readText(path) == original && !ui.visible[editEffects]);
+    pickAttachment(controller, ui, "Fog and post-processing");
+    assert(ui.visible[editEffects]);
     UiEvent change;
     change.controlIdentifier = field(effectsType, "fogMode");
     assert(ui.created[change.controlIdentifier].kind == UiControlKind.dropdown);
@@ -10414,8 +10457,9 @@ unittest
     controller.onInputAction(action);
     assert(readText(path) == updated);
     select("Sun");
+    assert(!ui.visible[editLight]);
+    pickAttachment(controller, ui, "Light settings");
     assert(ui.visible[editLight]);
-    controller.onUiEvent(buttonEvent(editLight));
     change.controlIdentifier = field(lightType, "lightType");
     change.kind = UiEventKind.dropdownSelectionChanged;
     change.itemId = 3;
@@ -10537,7 +10581,7 @@ unittest
     assert(ui.visibleTexts().canFind("reef 1") && ui.visibleTexts()[2 .. 4] == ["Prefab: cave", "Prefab: reef"]);
 
     // A new component is selected under its entity, and both are in view.
-    controller.onUiEvent(buttonEvent(modelerAudioSourceIdentifier));
+    pickAttachment(controller, ui, "Audio source");
     assertActive("audio.source");
     assert(ui.inView("audio.source") && ui.inView("cave 6 copy"));
 
@@ -11742,4 +11786,124 @@ unittest
     assert(canvas.active == 1 && !canvas.shown && ui.values[designerVisibleIdentifier] == 0);
     toggle(designerVisibleIdentifier, true);
     verify(true);
+}
+
+// A registered component that has no Designer helper.
+unittest
+{
+    import bluelava.core.type_registry : TypeRegistry;
+    import bluelava.core.types : Component, Editable, TypeRegistrationStatus;
+    @Component("example.health")
+    static struct Health
+    {
+        @Editable int points = 75;
+        int runtimeCounter;
+    }
+    auto registry = new TypeRegistry;
+    assert(registry.register!Health("example") == TypeRegistrationStatus.success);
+    auto root = scratchDirectory("attach");
+    scope (exit) rmdirRecurse(root);
+    auto project = buildPath(root, "yard");
+    writeBareProject(project, "yard", "Yard");
+    auto game = buildPath(project, "project", "game");
+    mkdirRecurse(buildPath(game, "prefab"));
+    write(buildPath(game, "manifest.json"), `{"identifier":"yard","title":"Yard",
+        "startupDomains":[{"identifier":"yard","name":"Yard"}],
+        "startupInstances":[{"domainIdentifier":"yard","prefabIdentifier":"yard"}]}`);
+    auto path = buildPath(game, "prefab", "yard.json");
+    write(path, `{"identifier":"yard","custom":42,"entities":[
+        {"localId":"hero","name":"Hero","components":[]},
+        {"localId":"base","name":"Base","components":[],"extra":"keep"}]}`);
+    string original = readText(path);
+    string error;
+    auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
+    FakeUi ui;
+    DesignerController controller;
+    void reopen()
+    {
+        assert(projects.open(project, error), error);
+        ui = new FakeUi();
+        controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects, registry);
+        controller.startup(null);
+        controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
+        foreach (id; ui.itemsByControl[modelerHierarchyIdentifier])
+            if (ui.items[id].text == "Hero")
+            {
+                UiEvent event;
+                event.kind = UiEventKind.collectionSelectionChanged;
+                event.controlIdentifier = modelerHierarchyIdentifier;
+                event.itemId = id;
+                controller.onUiEvent(event);
+                return;
+            }
+        assert(false);
+    }
+    JSONValue hero() { return parseJSON(readText(path))["entities"][0]; }
+    reopen();
+    pickAttachment(controller, ui, "HEALTH");
+    auto field = DesignerController.propertyFieldIdentifier(0);
+    assert(ui.texts[field] == "75");
+    assert(hero()["components"][0]["properties"].object.length == 1);
+    string attached = readText(path);
+    assert(controller.undo() && readText(path) == original);
+    assert(controller.redo() && readText(path) == attached);
+    reopen();
+    pickAttachment(controller, ui, "health");
+    assert(ui.texts[attachError].canFind("already") && readText(path) == attached);
+    reopen();
+    foreach (id; ui.itemsByControl[modelerHierarchyIdentifier])
+        if (ui.items[id].text.canFind("health"))
+        {
+            UiEvent event;
+            event.kind = UiEventKind.collectionSelectionChanged;
+            event.controlIdentifier = modelerHierarchyIdentifier;
+            event.itemId = id;
+            controller.onUiEvent(event);
+            break;
+        }
+    controller.onUiEvent(buttonEvent(entityRemove));
+    assert(hero()["components"].array.length == 0);
+    assert(controller.undo() && readText(path) == attached);
+    assert(controller.redo() && hero()["components"].array.length == 0);
+    pickAttachment(controller, ui, "Link Base", "home");
+    assert(hero()["relationships"][0]["targetLocalId"].str == "base");
+    pickAttachment(controller, ui, "Create and link", "companion", "Buddy");
+    assert(hero()["relationships"][1]["targetLocalId"].str == "buddy");
+    assert(controller.undo() && parseJSON(readText(path))["entities"].array.length == 2);
+    assert(controller.redo() && parseJSON(readText(path))["entities"].array.length == 3);
+    auto file = buildPath(root, "sample.wav");
+    write(file, "invalid audio");
+    pickAttachment(controller, ui, "Load file");
+    closeSelector(ui, controller, file);
+    auto imported = buildPath(game, "audio", "imports", "sample.wav");
+    assert(!exists(imported) && !hero()["components"].array.length);
+    write(file, "RIFF\x2c\x00\x00\x00WAVEfmt \x10\x00\x00\x00" ~
+        "\x01\x00\x01\x00\x80\xbb\x00\x00\x00\x77\x01\x00\x02\x00\x10\x00" ~
+        "data\x08\x00\x00\x00\x00\x00\x00\x40\x00\xc0\x00\x00");
+    pickAttachment(controller, ui, "Load file");
+    closeSelector(ui, controller, file);
+    auto sound = hero()["components"][0];
+    assert(sound["typeIdentifier"].str == audioSourceComponentType);
+    assert(sound["properties"]["resource"].str == "content://@audio:imports/sample.wav");
+    assert(controller.undo() && !hero()["components"].array.length);
+    assert(controller.redo());
+    reopen();
+    auto saved = parseJSON(readText(path));
+    assert(saved["custom"].integer == 42 && saved["entities"][1]["extra"].str == "keep");
+    assert(hero()["relationships"].array.length == 2 && hero()["components"][0] == sound);
+    ui.texts[resourceSearch] = "sample.wav";
+    controller.onUiEvent(buttonEvent(resourceNext));
+    assert(ui.dropdownLabels[resourceList].length && ui.dropdownLabels[resourceList][0].canFind("Audio"));
+    controller.onUiEvent(buttonEvent(resourceInspect));
+    assert(ui.texts[assetReport].canFind("Hero"), ui.texts[assetReport]);
+    reopen();
+    controller.onUiEvent(buttonEvent(modelerDuplicateIdentifier));
+    assert(parseJSON(readText(path))["entities"].array.length == 4);
+    controller.onUiEvent(buttonEvent(modelerDeleteIdentifier));
+    assert(exists(imported) && exists(file));
+    reopen();
+    controller.onUiEvent(buttonEvent(modelerDeleteIdentifier));
+    assert(!exists(imported) && exists(file));
+    assert(controller.undo() && exists(imported));
+    assert(controller.redo() && !exists(imported));
 }

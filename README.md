@@ -137,7 +137,7 @@ To start over with a game's artwork and audio, select it in **Projects** and cho
 
 In **UI Designer**, select a control in the hierarchy and use **Visible** in the Property Inspector to set whether it appears in Player. Controls default to visible. To restore a hidden control, select its **(hidden)** row and check **Visible**. Use **Show hidden** to see hidden controls on the canvas without changing the saved screen. A hidden parent also hides its children in Player.
 
-In **UI Designer**, open a screen and use **Screen background → Choose image** in the Property Inspector. PNGs fill the screen with a centered crop. SVGs are scaled to fit inside the screen and centered. Designer copies external artwork into the game's `asset/backgrounds/` folder and reuses files already under `asset/`. **Clear** removes the background from the screen and keeps the image file.
+In **UI Designer**, open a screen and use **Screen background → Choose image** in the Property Inspector. PNGs fill the screen with a centered crop. SVGs are scaled to fit inside the screen and centered. Designer copies external artwork into the game's `asset/backgrounds/` folder and reuses files already under `asset/`. **Clear** removes the background from the screen. Shared images remain available.
 
 In **UI Designer**, open the screen you want players to see first and check **Show at startup**. To verify the saved startup sequence, switch to **Projects** and choose **Build → Run**. Opening other screens leaves the choice alone. Check **Show at startup** on another screen to switch, or uncheck it on the startup screen to clear the choice. Designer saves this choice as the `bluelava.designer.startup` instance and leaves other startup entries in place. If the game has no UI capability, Designer adds `bluelava.ui` as optional so the game can still run headless.
 
@@ -167,7 +167,7 @@ Enter the size in pixels at the screen's reference resolution and a text color s
 
 In **UI Designer**, open **Sounds** to generate a **Bubbly click** (0.25 seconds) or **Whale call** (2 seconds), or use **Import audio** to select a WAV, OGG, FLAC, Opus or MP3 file. Give the effect a unique name and choose **Save sound**. Designer stores it in the game’s `audio/` folder and enables audio in the manifest. Select a button, choose **Play sound** under **Click action**, then pick the sound under **Target**. To keep an existing action, click **+ Add** before choosing **Play sound**. Use **<** and **>** to select a step and **Up** or **Down** to change its order. Choose **Remove this action** to delete the selected step. The player runs the steps once per activation and waits up to 750 ms for a click sound before quitting. Use **Build and Run** to try it.
 
-In **Domain Modeler**, select an entity and choose **Add audio source**, or select a domain or prefab to put the source on a new entity. Pick the **Sound** from the game’s `audio/` folder and set its **Volume**, **Loop**, **Autoplay** and **Spatial (3D)** options. A spatial sound follows its entity when the entity shows a scene and otherwise plays from the position you enter. Scripts can start a source that does not play by itself. Designer enables audio in the manifest and declares the `bluelava.audio.output` setting, which the player needs to send a game’s sounds to the speakers. **Remove audio source** takes the selected one off again.
+In **Domain Modeler**, select an entity and choose **+ Add → Audio source** or **+ Add → Load file** to attach a sound directly. Pick the **Sound** from the game’s `audio/` folder and set its **Volume**, **Loop**, **Autoplay** and **Spatial (3D)** options. A spatial sound follows its entity when the entity shows a scene and otherwise plays from the position you enter. Scripts can start a source that does not play by itself. Designer enables audio in the manifest and declares the `bluelava.audio.output` setting, which the player needs to send a game’s sounds to the speakers. Select the source and choose **Remove component** to detach it.
 
 In **Input**, choose **Add context**, **Add action** and **Add key** to set up a game’s keyboard controls. An action can use one key, two keys for an amount or four keys for a direction, each with optional Ctrl, Shift, Alt or Super. Designer refuses duplicate identifiers and marks keys that trigger two actions in the same context. The controls are stored in the game’s `input/` folder, and Designer lists them in the manifest. Gamepad and mouse bindings show in the list and stay as they are in the file. Scripts read an action by its identifier, for example with `input_action_active`, once `scripting.api.input` is on in the game’s configuration.
 
@@ -532,9 +532,22 @@ Linux binaries require glibc 2.43. Windowed applications use Wayland on Linux an
 
 ### Find and reorganize resources
 
-In **Assets**, enter a filename, project-relative path or ID such as `@asset:icons/play.png` and choose **Find references**. Leave the search empty to list resources. If several files match, use a full path. The report lists matching JSON fields and flags possible uses in scripts and other text for manual review.
+Select an entity in **Domain Modeler** and use **+ Add**. Search for a component or preset, load a file, link another entity in the prefab or create a linked entity. The Inspector shows editable properties for the selected component. **Remove component** explains when another component requires it.
 
-To move or rename a file, enter its full destination, for example `asset/buttons/start.png`. Choose **Preview move**, review the report, then **Apply**. The destination folder must already exist within the same category (`asset`, `audio`, `font` or `scene`). **Preview delete** blocks files with known structured references. Definition and script files are searchable only. Dynamic references and non-JSON formats need manual review. Use **Undo** or **Redo** on the Assets page to restore the file and affected documents together.
+Search the **Entity Browser** by resource name or type, or search for “missing”. **Find next entity** cycles through matching owners, including entities in prefabs outside the startup domains. Select an assigned resource in the Inspector and choose **References…** to see other owners and the fields that use it.
+
+| Resource | Where to inspect or change it |
+| --- | --- |
+| Model | Select the scene or mount and inspect its `scene` property. Preview the entity or choose **Reimport model** to review affected placements. |
+| PNG or SVG artwork | The mount’s `scene` points to a generated quad. Use **Choose artwork**, **Replace** or **Clear**. |
+| Sprite sheet or sequence | Open the mounted sprite clip to edit its frames and image list. |
+| Tile atlas | Open the tile map to inspect the atlas image used by the mounted scene. |
+| Audio | Edit the source’s `resource` or a button’s **Play sound** target. |
+| Screen artwork, TTF fonts and SVG skins | Choose **Edit screen**. Use the background, image, typography and button style controls to change the root skin, image, font or state skins. |
+
+Saving an unowned screen creates a matching prefab entity. Use **+ Add → Link screen** to associate it with an existing entity. The entity’s `interfaces` list records ownership without changing startup or navigation. Load files when assigning them. Designer removes unchanged copies it created when their last reference goes away. Original source files and pre-existing files are preserved.
+
+To move or rename a file, enter its full destination, for example `asset/buttons/start.png`. Choose **Preview move**, review the report, then **Apply**. The destination folder must already exist within the same category (`asset`, `audio`, `font` or `scene`). **Preview delete** blocks files with known structured references. Definition and script files are searchable only. Dynamic references and non-JSON formats need manual review. Use **Undo** or **Redo** in the reference dialog to restore the file and affected documents together.
 
 ## Build from source
 
