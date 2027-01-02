@@ -10,7 +10,7 @@ module bluelava.designer.script_flow;
 import bluelava.designer.script_api_catalog : findScriptApiFunction;
 import bluelava.designer.script_languages : ScriptSource;
 import bluelava.designer.script_tree;
-import std.algorithm.searching : canFind, endsWith, startsWith;
+import std.algorithm.searching : all, canFind, endsWith, startsWith;
 import std.conv : to;
 import std.math : floor, trunc;
 import std.string : indexOf, strip, toLower;
@@ -171,6 +171,12 @@ private struct Value
     bool character;
     /// True for a byte of an encoded event, which has whatever value the script checks for.
     bool expected;
+
+    /// Whether it leads to something that can change.
+    bool refers() const
+    {
+        return items !is null || thing !is null || scope_ !is null;
+    }
 
     static Value of(double number)
     {
@@ -353,11 +359,7 @@ private struct Copier
                 auto made = new Items();
                 items[value.items] = made;
                 made.type = value.items.type;
-                made.values.reserve(value.items.values.length);
-                foreach (item; value.items.values)
-                {
-                    made.values ~= copy(item);
-                }
+                made.values = copy(value.items.values);
                 value.items = made;
             }
         }
@@ -395,20 +397,33 @@ private struct Copier
         auto made = new Scope(null);
         scopes[scope_] = made;
         made.names = scope_.names.dup;
-        foreach (value; scope_.values)
-        {
-            made.values ~= copy(value);
-        }
+        made.values = copy(scope_.values);
         made.outer = scope_.outer is null ? null : copy(scope_.outer);
         return made;
     }
 
     Value[string] copy(Value[string] names)
     {
-        Value[string] made;
-        foreach (name, value; names)
+        Value[string] made = names.dup;
+        foreach (ref value; made)
         {
-            made[name] = copy(value);
+            if (value.refers)
+            {
+                value = copy(value);
+            }
+        }
+        return made;
+    }
+
+    private Value[] copy(Value[] values)
+    {
+        Value[] made = values.dup;
+        foreach (ref value; made)
+        {
+            if (value.refers)
+            {
+                value = copy(value);
+            }
         }
         return made;
     }
@@ -419,6 +434,15 @@ private final class TooLong : Exception
     this()
     {
         super("The script takes too long to follow.");
+    }
+}
+
+/// Ends a function that only computes something, when that takes more work than its result is worth.
+private final class TooQuiet : Exception
+{
+    this()
+    {
+        super("The result stays unknown.");
     }
 }
 
@@ -440,7 +464,7 @@ private final class Follower
     private const FlowScriptSource script;
     private const FlowScreenSource[] screens;
     private const string[] inputActions;
-    private string start;
+    private string startState;
 
     private ScriptTree[] trees;
     private ScriptFunction[][string] functions;
@@ -465,6 +489,12 @@ private final class Follower
     private bool asksPressed;
     /// How many functions that cannot lead anywhere are being followed, one inside the other.
     private size_t quiet;
+    /// The step at which the outermost of them is given up.
+    private size_t quietEnd;
+    /// The expression that is a statement of its own, so that its value is not used.
+    private Node statement;
+    /// Counts the calls that may have changed something.
+    private size_t doings;
     /// True when the innermost of them depends on something unknown, so that its result is unknown too.
     private bool unclear;
     private string pressed;
@@ -475,14 +505,45 @@ private final class Follower
     private bool[Node] decided;
     private bool[] decisions;
     private const(bool)[] prefix;
+    private bool[Node] guide;
+    private string[] askedNow;
 
     // All paths from one event.
-    private bool[][] waiting;
+    private Path[] waiting;
     private bool[Node][2] covered;
 
-    private enum size_t pathSteps = 60_000;
-    private enum size_t scriptSteps = 1_200_000;
-    private enum size_t mostPaths = 48;
+    /// One way to answer the conditions that the source leaves open: the first ones in order, and then by place.
+    private struct Path
+    {
+        const(bool)[] prefix;
+        bool[Node] guide;
+    }
+
+    /// What is known of a moment from following it without any event.
+    private struct Quiet
+    {
+        /// The path that took the most steps.
+        bool[Node] longest;
+        /// What events did at this moment, one for each course that the script took.
+        bool[ulong] courses;
+        FlowPlace[] usual;
+        bool[Node][2] covered;
+        /// For each input action that the script asks for, the paths that come to each place that asks.
+        bool[Node][][string] askers;
+        bool askedUnknown;
+    }
+    private bool[Node] longest;
+    private size_t longestSteps;
+    /// Which way every condition went, and what came of it, while `marking`.
+    private bool[ulong] course;
+    private bool marking;
+    private bool[Node][string] askedAt;
+    private bool[Node][][string] askers;
+
+    private enum size_t pathSteps = 1_000_000;
+    private enum size_t scriptSteps = 60_000_000;
+    private enum size_t quietSteps = 1_000;
+    private enum size_t mostPaths = 2_000;
     private enum size_t mostMoments = 40;
     private enum size_t deepest = 40;
 
@@ -506,7 +567,7 @@ private final class Follower
         this.script = script;
         this.screens = screens;
         this.inputActions = inputActions;
-        this.start = start;
+        startState = start;
         foreach (index, source; script.sources)
         {
             trees ~= parseScript(ScriptSource(source.relative, cast() source.language, source.text), index, script.versions);
@@ -579,7 +640,7 @@ private final class Follower
         }
         auto first = new World();
         first.globals.length = trees.length;
-        first.state = start;
+        first.state = startState;
         foreach (screen; screens)
         {
             first.visible[screen.identifier] = screen.visible;
@@ -609,7 +670,7 @@ private final class Follower
                 }
             }
         }
-        foreach (state; [start, sessionMenu, sessionActive, sessionPaused])
+        foreach (state; [startState, sessionMenu, sessionActive, sessionPaused])
         {
             World entered = ready.clone();
             entered.state = state;
@@ -619,12 +680,18 @@ private final class Follower
             reach(outcomes.length == 0 ? [Outcome(entered)] : outcomes);
         }
         bool[string] clicked;
-        FlowPlace[][] usuals;
+        Quiet[] usuals;
         void idle(World moment)
         {
             // What happens in any case is not the doing of a button or a key.
             usual = null;
-            Outcome[] outcomes = explore(moment, { settle(); });
+            // Another moment of the same session state has shown most of it.
+            Quiet* known;
+            foreach (index, ref other; usuals)
+            {
+                known = moments[index].state == moment.state ? &other : known;
+            }
+            Outcome[] outcomes = explore(moment, { settle(); }, known);
             none.from = FlowPlace(FlowPlaceKind.session, null, moment.state);
             record(outcomes, none);
             foreach (outcome; outcomes)
@@ -634,7 +701,16 @@ private final class Follower
                     usual ~= effect.to;
                 }
             }
-            usuals ~= usual;
+            usual ~= known is null ? null : known.usual;
+            auto made = Quiet(longest, null, usual, covered, askers, askedUnknown);
+            if (known !is null)
+            {
+                foreach (action, guides; known.askers)
+                {
+                    made.askers[action] = made.askers.get(action, null) ~ guides;
+                }
+            }
+            usuals ~= made;
         }
         void clickAll(World moment)
         {
@@ -680,8 +756,8 @@ private final class Follower
                     {
                         break;
                     }
-                    usual = usuals[place];
-                    reach(press(moments[place], action));
+                    usual = usuals[place].usual;
+                    reach(press(moments[place], action, usuals[place]));
                     tried[action] = place + 1;
                     more = true;
                 }
@@ -723,20 +799,77 @@ private final class Follower
         return allSteps >= scriptSteps || (cancelled !is null && atomicLoad(*cancelled));
     }
 
-    private Outcome[] press(World moment, string action)
+    private Outcome[] press(World moment, string action, ref Quiet known)
     {
         Trigger trigger;
         trigger.kind = FlowTriggerKind.input;
         trigger.name = action;
         trigger.from = placeOf(moment);
-        Outcome[] outcomes = explore(moment, {
+        bool heard;
+        void hear()
+        {
             pressed = action;
             send("input_action", ["action": Value.of(action), "pressed": Value.of(1), "released": Value.of(0),
                 "cancelled": Value.of(0), "repeated": Value.of(0), "owner": Value.of(0), "value": Value.of(1)]);
-            settle(action in asked || askedUnknown);
+        }
+        Outcome[] outcomes = explore(moment, {
+            hear();
+            heard = heard || touched || world.state != momentState;
         });
         record(outcomes, trigger);
+        if (heard || known.askedUnknown)
+        {
+            // Many keys do the same, such as one for each square of a board. Two paths tell.
+            ulong took = courseOf(moment, { hear(); settle(); }, null);
+            took = took * 31 + courseOf(moment, { hear(); settle(); }, known.longest);
+            if (took in known.courses)
+            {
+                return null;
+            }
+            known.courses[took] = true;
+            outcomes = explore(moment, { hear(); settle(); }, &known, action);
+            record(outcomes, trigger);
+        }
+        // A script that only asks for the action goes its usual way up to there.
+        else if (action in known.askers)
+        {
+            outcomes = explore(moment, { pressed = action; settle(); }, &known, action);
+            record(outcomes, trigger);
+        }
         return outcomes;
+    }
+
+    /// The course of one path, which starts like `guide`.
+    private ulong courseOf(World moment, scope void delegate() event, bool[Node] guide)
+    {
+        waiting = null;
+        foreach (side; 0 .. 2)
+        {
+            covered[side] = null;
+        }
+        course = null;
+        marking = true;
+        scope (exit) marking = false;
+        start(moment, Path(null, guide));
+        try
+        {
+            event();
+        }
+        catch (TooLong)
+        {
+        }
+        allSteps += steps;
+        foreach (ref effect; effects)
+        {
+            mark(hashOf(effect.to));
+        }
+        // How often something was done does not count, because one key is found earlier in a list than another.
+        ulong all;
+        foreach (what; course.byKey)
+        {
+            all += hashOf(what, 7919);
+        }
+        return all;
     }
 
     /// Reads a handler that no control of a known screen calls.
@@ -1083,12 +1216,31 @@ private final class Follower
     // --- Paths ---
 
     /// Follows `event` from `moment` once for every side of the conditions that the source leaves open.
-    private Outcome[] explore(World moment, scope void delegate() event)
+    /// With `known`, it leaves out what following the moment without an event has shown already.
+    private Outcome[] explore(World moment, scope void delegate() event, Quiet* known = null, string action = null)
     {
         Outcome[] outcomes;
-        waiting = [null];
-        covered[0] = null;
-        covered[1] = null;
+        waiting = null;
+        if (known !is null)
+        {
+            waiting = [Path.init, Path(null, known.longest)];
+            foreach (guide; known.askers.get(action, null))
+            {
+                waiting ~= Path(null, guide);
+            }
+        }
+        else
+        {
+            waiting = [Path.init];
+        }
+        foreach (side; 0 .. 2)
+        {
+            covered[side] = known is null ? null : known.covered[side].dup;
+        }
+        askedAt = null;
+        askers = null;
+        longest = null;
+        longestSteps = 0;
         unresolved = false;
         for (size_t path; path < waiting.length; ++path)
         {
@@ -1097,21 +1249,7 @@ private final class Follower
                 found.incomplete = true;
                 break;
             }
-            prefix = waiting[path];
-            world = moment.clone();
-            momentState = world.state;
-            top = null;
-            depth = 0;
-            effects = null;
-            changed = false;
-            touched = false;
-            quiet = 0;
-            unclear = false;
-            pressed = null;
-            steps = 0;
-            lengths = null;
-            decided = null;
-            decisions = null;
+            start(moment, waiting[path]);
             bool ended = true;
             try
             {
@@ -1123,6 +1261,15 @@ private final class Follower
                 unresolved = true;
                 ended = false;
             }
+            foreach (name; askedNow)
+            {
+                askers[name] ~= decided;
+            }
+            if (steps > longestSteps)
+            {
+                longestSteps = steps;
+                longest = decided;
+            }
             allSteps += steps;
             if (ended || effects.length != 0)
             {
@@ -1130,6 +1277,28 @@ private final class Follower
             }
         }
         return outcomes;
+    }
+
+    /// Goes back to `moment`, before a path is followed.
+    private void start(World moment, Path path)
+    {
+        prefix = path.prefix;
+        guide = path.guide;
+        askedNow = null;
+        world = moment.clone();
+        momentState = world.state;
+        top = null;
+        depth = 0;
+        effects = null;
+        changed = false;
+        touched = false;
+        quiet = 0;
+        unclear = false;
+        pressed = null;
+        steps = 0;
+        lengths = null;
+        decided = null;
+        decisions = null;
     }
 
     private bool decide(Node site)
@@ -1143,12 +1312,13 @@ private final class Follower
         {
             return *known;
         }
-        bool outcome = decisions.length < prefix.length ? prefix[decisions.length] : true;
+        bool outcome = decisions.length < prefix.length ? prefix[decisions.length] :
+            guide.get(site, true);
         covered[outcome][site] = true;
         if (site !in covered[!outcome])
         {
             covered[!outcome][site] = true;
-            waiting ~= decisions.dup ~ !outcome;
+            waiting ~= Path(decisions.dup ~ !outcome, guide);
         }
         decisions ~= outcome;
         decided[site] = outcome;
@@ -1160,6 +1330,10 @@ private final class Follower
         if (++steps > pathSteps)
         {
             throw new TooLong();
+        }
+        if (quiet != 0 && steps > quietEnd)
+        {
+            throw new TooQuiet();
         }
     }
 
@@ -1275,6 +1449,15 @@ private final class Follower
         {
             return Value.init;
         }
+        const Habits* habits = habitsOf(target);
+        // Nobody takes the result, and there is nothing that it could change.
+        if (call !is null && call is statement && habits !is null && !habits.leads && !given.canFind!(value =>
+            value.kind == ValueKind.thing || value.kind == ValueKind.list || value.kind == ValueKind.event ||
+            value.kind == ValueKind.function_) && (self is null || habits.changed.length == 0))
+        {
+            return Value.init;
+        }
+        doings += habits is null || habits.leads || habits.changed.length != 0;
         auto frame = new Frame();
         frame.function_ = target;
         frame.call = call;
@@ -1297,7 +1480,6 @@ private final class Follower
             }
         }
         frame.result = nothing();
-        const Habits* habits = habitsOf(target);
         // What a function makes of an event, such as unpacking it, matters to what follows.
         if (habits !is null && !habits.leads && !given.canFind!(value => value.kind == ValueKind.event))
         {
@@ -1311,9 +1493,24 @@ private final class Follower
     /// depends on something unknown, its result and what it changes are unknown.
     private Value runQuietly(ScriptFunction target, ref const Habits habits, Value[] given)
     {
+        bool outermost = quiet == 0;
+        size_t until = quietEnd;
+        quietEnd = outermost ? steps + quietSteps : until;
         ++quiet;
-        cast(void) execute(target.body_);
-        --quiet;
+        try
+        {
+            scope (exit) --quiet;
+            cast(void) execute(target.body_);
+        }
+        catch (TooQuiet enough)
+        {
+            if (!outermost)
+            {
+                throw enough;
+            }
+            unclear = true;
+        }
+        quietEnd = until;
         if (!unclear)
         {
             return frame.result;
@@ -1488,7 +1685,9 @@ private final class Follower
         {
             case NodeKind.name, NodeKind.member:
                 own.leads = own.leads || leadsSomewhere(node.text);
-                if (node.text in functions || isMethod(node.text))
+                // A variable can have the name of a function elsewhere.
+                if ((node.kind == NodeKind.member || node.text !in local) &&
+                    (node.text in functions || isMethod(node.text)))
                 {
                     own.names[node.text] = true;
                 }
@@ -1715,6 +1914,7 @@ private final class Follower
             case NodeKind.continue_:
                 return Flow.continue_;
             default:
+                statement = node;
                 cast(void) evaluate(node);
                 return Flow.next;
         }
@@ -1860,6 +2060,7 @@ private final class Follower
                         Value.of(index) : Value.init);
                 }
             }
+            size_t before = doings;
             Flow flow = execute(node.children[2]);
             if (flow == Flow.break_)
             {
@@ -1869,8 +2070,23 @@ private final class Follower
             {
                 return flow;
             }
+            if (doings == before && onlyCalls(node.children[2]))
+            {
+                // None of it matters here, so the other rounds do not either.
+                return Flow.next;
+            }
         }
         return Flow.next;
+    }
+
+    /// Whether the body of a loop changes nothing by itself.
+    private static bool onlyCalls(const Node body_)
+    {
+        if (body_ is null || body_.kind == NodeKind.call || body_.kind == NodeKind.variables)
+        {
+            return true;
+        }
+        return body_.kind == NodeKind.block && body_.children.all!(child => child is null || onlyCalls(child));
     }
 
     private Flow choose(Node node)
@@ -1949,6 +2165,25 @@ private final class Follower
     }
 
     private bool truthOf(Value value, Node site)
+    {
+        bool outcome = sideOf(value, site);
+        // Functions that only compute something do not show in the course.
+        if (quiet == 0)
+        {
+            mark((cast(ulong) cast(size_t) cast(void*) site << 1) + outcome);
+        }
+        return outcome;
+    }
+
+    private void mark(ulong what)
+    {
+        if (marking && what !in course)
+        {
+            course[what] = true;
+        }
+    }
+
+    private bool sideOf(Value value, Node site)
     {
         final switch (value.kind)
         {
@@ -2481,7 +2716,14 @@ private final class Follower
         }
         if (from.kind != ValueKind.list)
         {
-            return Value.init;
+            // One of several rows of a table.
+            Value any;
+            foreach (option; from.options.length <= 16 ? from.options : null)
+            {
+                Value item = elementOf(option, at);
+                any.options ~= item.options.length != 0 ? item.options : [item];
+            }
+            return any;
         }
         if (at.kind == ValueKind.number)
         {
@@ -2824,6 +3066,7 @@ private final class Follower
     private Value[] arguments(Node node)
     {
         Value[] given;
+        given.reserve(node.children.length - 1);
         foreach (index, argument; node.children[1 .. $])
         {
             if (index != 0 && argument.kind == NodeKind.member && argument.text == "length")
@@ -3075,6 +3318,7 @@ private final class Follower
 
     private Value callList(Node node, Value owner, string name, Value[] given, out bool handled)
     {
+        ++doings;
         handled = true;
         Value[] values = owner.items.values;
         Value each(Value item, size_t index)
@@ -3231,6 +3475,7 @@ private final class Follower
 
     private Value engine(Node node, string name, Value[] given)
     {
+        ++doings;
         Value argument(size_t index)
         {
             return index < given.length ? given[index] : Value.init;
@@ -3369,6 +3614,14 @@ private final class Follower
                 if (argument(0).kind == ValueKind.text)
                 {
                     asked[argument(0).text] = true;
+                    if (node !in askedAt.get(argument(0).text, null))
+                    {
+                        askedAt[argument(0).text][node] = true;
+                        if (!askedNow.canFind(argument(0).text))
+                        {
+                            askedNow ~= argument(0).text;
+                        }
+                    }
                 }
                 else
                 {
