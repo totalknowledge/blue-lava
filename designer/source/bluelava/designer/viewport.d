@@ -559,6 +559,7 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, RoomPainte
 
     private size_t selected = size_t.max;
     private GizmoTool tool;
+    private SnapSettings snapping, dragSnapping;
 
     private double[3] target = [0, 0, 0];
     private double distance = 10;
@@ -975,6 +976,11 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, RoomPainte
         }
         this.tool = tool;
         redrawOverlay();
+    }
+
+    void setSnapping(SnapSettings settings)
+    {
+        snapping = settings;
     }
 
     void load(const ProjectComposition composition, size_t row)
@@ -3303,6 +3309,7 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, RoomPainte
     private void beginGesture()
     {
         poses = null;
+        dragSnapping = snapping;
         if (!selectionPivot(pivot))
             return;
         bool[uint] nodes;
@@ -3439,9 +3446,10 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, RoomPainte
             double along = (dx * ax + dy * ay) / squared * length;
             dragAmount += tool == GizmoTool.move ? along : along / length;
         }
+        double amount = dragSnapping.apply(tool, pivot[gizmoAxis], dragAmount);
         foreach (pose; poses)
         {
-            auto value = groupTransform(pose.start, pose.position, pivot, tool, gizmoAxis, dragAmount,
+            auto value = groupTransform(pose.start, pose.position, pivot, tool, gizmoAxis, amount,
                 pose.rotation, pose.scale);
             setTransform(pose.row, value);
             if (listener !is null)

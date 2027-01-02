@@ -60,6 +60,8 @@ Extract the complete suite into a writable folder. In Bash or Git Bash, run this
 
 In the Domain Modeler, select a component and change a value in the Property Inspector. Press **Ctrl+Z** to undo or **Ctrl+Y** to redo. Position, rotation and scale fields shorten a long number with an ellipsis. Click the field to edit the complete number, which also appears at the top of the inspector. Move the 2D–3D slider to change the view, or open the UI Designer to rearrange controls on the canvas.
 
+Drags with the Move and Rotate tools are continuous unless you turn on snapping in the toolbar above the viewport. Check **Snap to grid** to bring the selection's pivot to multiples of the grid size, in world units, on the axis you drag. Check **Snap angle** to rotate in steps of the angle increment, in degrees. Type any number above 0, such as 0.25, for either step. Several selected entities keep their arrangement. Designer remembers these settings for every project, and changing them moves nothing.
+
 To paint a modular room, select a prefab containing a scene instance in a 3D domain. Click **Room** or press **B** over the viewport. Click a thumbnail to select a piece. Press **B** again or click the palette text to cycle through models in the project's `game/scene/` tree. Drag to paint. Each drag is one undo step. **M** cycles through paint, replace and erase. Replace and erase affect only room pieces attached to that scene host. **Esc** cancels a stroke and closes the brush.
 
 - **P** cycles construction planes. **[** and **]** move the plane one step. **R** turns the piece 90 degrees around the plane normal.
