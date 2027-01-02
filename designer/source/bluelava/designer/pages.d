@@ -19,7 +19,11 @@ enum pagesIdentifier = "designer.pages";
 enum moduleBarIdentifier = "designer.module-bar";
 enum moduleGroupIdentifier = "designer.modules";
 enum moduleProjectsIdentifier = "designer.module.projects";
-enum moduleAssetsIdentifier = "designer.module.assets";
+enum resourceSearch = "designer.resources.search";
+enum resourceNext = "designer.resources.next";
+enum resourceList = "designer.resources.list";
+enum resourceInspect = "designer.resources.inspect";
+enum resourceScreen = "designer.resources.screen";
 enum assetsPageIdentifier = "designer.page.assets";
 enum assetQuery = "designer.assets.query";
 enum assetDestination = "designer.assets.destination";
@@ -253,16 +257,16 @@ enum modelerHierarchyIdentifier = "designer.modeler.hierarchy";
 enum modelerViewportIdentifier = "designer.modeler.viewport-label";
 enum modelerDetailsIdentifier = "designer.modeler.details";
 /// The column the selected component's property editors are created in.
-/// Adds an audio source to the selection, or removes the selected one.
-enum modelerAudioSourceIdentifier = "designer.modeler.audio-source";
-/// Adds a static body and a compatible collider to the selected entity, or removes the body.
-enum modelerStaticBodyIdentifier = "designer.modeler.static-body";
-/// Adds a dynamic body and a compatible collider to the selected entity, or removes the body.
-enum modelerDynamicBodyIdentifier = "designer.modeler.dynamic-body";
-/// Adds a compatible collider to the selected entity, or removes the collider.
+enum entityAdd = "designer.modeler.attach";
+enum entityRemove = "designer.modeler.remove-component";
+enum attachDialog = "designer.dialog.attach";
+enum attachSearch = attachDialog ~ ".search";
+enum attachList = attachDialog ~ ".choices";
+enum attachRelation = attachDialog ~ ".relation";
+enum attachName = attachDialog ~ ".name";
+enum attachError = attachDialog ~ ".error";
 enum navPrefix = "designer.modeler.nav.";
 enum navSettings = ["basis", "unitMeters", "step", "elevation", "radius", "height", "value"];
-enum modelerColliderIdentifier = "designer.modeler.collider";
 /// Shows the selected scene in the game, or stops showing it.
 enum editEffects = "designer.modeler.effects";
 enum editLight = "designer.modeler.light";
@@ -627,7 +631,7 @@ UiControlDescription designerWorkspace(UiControlDescription projectsBody)
         kind: UiControlKind.column,
         identifier: pagesIdentifier,
         placement: fill(),
-        children: [projectsPage, designerPage(), modelerPage(), flowPage(), scriptPage(), inputPage(), settingsPage(), assetsPage()],
+        children: [projectsPage, designerPage(), modelerPage(), flowPage(), scriptPage(), inputPage(), settingsPage()],
     };
     UiControlDescription workspace = {
         kind: UiControlKind.column,
@@ -638,9 +642,10 @@ UiControlDescription designerWorkspace(UiControlDescription projectsBody)
     return workspace;
 }
 
-private UiControlDescription assetsPage()
+UiControlDescription assetReferencesDialog()
 {
     auto report = statusField(assetReport, "");
+    report.minHeight = 260;
     report.placement = fill();
     report.textField.maxLines = 0;
     report.accessibilityName = "Resource references and proposed changes";
@@ -658,18 +663,20 @@ private UiControlDescription assetsPage()
         ],
     };
     UiControlDescription page = {
-        kind: UiControlKind.column,
-        identifier: assetsPageIdentifier,
-        visible: false,
-        padding: 12,
-        gap: 8,
-        placement: fill(),
-        children: [
-            designerField(assetQuery, "Resource name, path or ID", "play.png or @asset:icons/play.png"),
+        kind: UiControlKind.modal, identifier: assetsPageIdentifier, minWidth: 780,
+        modalBody: [
+            statusField(assetQuery, ""),
             designerField(assetDestination, "Move or rename to an existing folder", "asset/icons/start.png"),
             actions, report,
         ],
     };
+    page.placement.absolute = true;
+    page.modal.title = "Entity resource references";
+    page.modal.blocking = true;
+    page.modal.dimBackground = true;
+    page.modal.acquireFocus = true;
+    page.modal.contentSized = true;
+    page.modalActions = [UiModalActionDescription(modelerAddCancelAction, "Close", false, true, true)];
     return page;
 }
 
@@ -1415,7 +1422,9 @@ private UiControlDescription modelerPage()
         children: [hierarchyTitle, addButton],
     };
     UiControlDescription hierarchyColumn = sideColumn("designer.modeler.hierarchy-column", "",
-        [hierarchyHeader, hierarchy], 320);
+        [hierarchyHeader,
+            designerField(resourceSearch, "Find by resource", "Name, type or missing"),
+            modelerButton(resourceNext, "Find next entity", "Find entities by resource name or type"), hierarchy], 320);
     UiControlDescription emptyButton = {
         kind: UiControlKind.button,
         identifier: modelerEmptyButtonIdentifier,
@@ -1481,18 +1490,9 @@ private UiControlDescription modelerPage()
         navigationPanel.children ~= row;
     }
     navigationPanel.children ~= wrappedLabel(navPrefix ~ "status", "Drag to paint a walkable region.");
-    UiControlDescription audioSource = modelerButton(modelerAudioSourceIdentifier, "Add audio source",
-        "Add an audio source to the selection, or remove the selected one");
-    audioSource.visible = false;
-    UiControlDescription staticBody = modelerButton(modelerStaticBodyIdentifier, "Add static body",
-        "Add a static body and a compatible collider to the selection, or remove the body");
-    staticBody.visible = false;
-    UiControlDescription dynamicBody = modelerButton(modelerDynamicBodyIdentifier, "Add dynamic body",
-        "Add a dynamic body and a compatible collider to the selection, or remove the body");
-    dynamicBody.visible = false;
-    UiControlDescription collider = modelerButton(modelerColliderIdentifier, "Add collider",
-        "Add a compatible collider to the selection, or remove the collider");
-    collider.visible = false;
+    auto attach = modelerButton(entityAdd, "+ Add", "Add a component, load a file or link an entity");
+    auto detach = modelerButton(entityRemove, "Remove component", "Remove the selected component");
+    attach.visible = detach.visible = false;
     UiControlDescription sceneView = modelerButton(modelerSceneViewIdentifier, "Show in game",
         "Show this scene in the game behind its screens, or stop showing it");
     sceneView.visible = false;
@@ -1676,6 +1676,11 @@ private UiControlDescription modelerPage()
         inspectorRow("", [modelerButton(reimportModel, "Reimport model…", "Review and refresh the selected scene resource")]),
         builtinNote,
         inspectorRow("Entity", [entityName]),
+        attach,
+        detach,
+        inlineSelect(resourceList, "Assigned resources"),
+        modelerButton(resourceInspect, "References…", "Inspect owners, move or rename"),
+        modelerButton(resourceScreen, "Edit screen", "Open the assigned screen in UI Designer"),
         vectorRow("Position", [modelerXIdentifier, modelerYIdentifier, modelerZIdentifier]),
         vectorRow("Rotation°", [modelerRotationXIdentifier, modelerRotationYIdentifier,
             modelerRotationZIdentifier]),
@@ -1689,10 +1694,6 @@ private UiControlDescription modelerPage()
         modelerButton(editLight, "Light settings", "Edit the type, color, intensity, range and shadows of this light"),
         modelerButton(navPrefix ~ "toggle", "Paint navigation", "Paint a grid on the selected geometry"),
         navigationPanel,
-        audioSource,
-        staticBody,
-        dynamicBody,
-        collider,
         details,
         properties,
         inspectorSpacer,
@@ -3530,7 +3531,6 @@ private UiControlDescription moduleBar()
             moduleButton(moduleModelerIdentifier, "Domain Modeler", designerIconModeler),
             moduleButton(moduleScriptIdentifier, "Flow Editor", designerIconScript),
             moduleButton(moduleInputIdentifier, "Input", designerIconInput),
-            moduleButton(moduleAssetsIdentifier, "Assets", designerIconProjects),
         ],
     };
     return bar;
@@ -3918,4 +3918,43 @@ private UiControlDescription wrappedLabel(string identifier, string text)
 private UiPlacement fill()
 {
     return UiPlacement(UiSize(UiSizeMode.fill, 1), UiSize(UiSizeMode.fill, 1));
+}
+
+/// Entity attachments are separate from the toolbar dialog that creates standalone entities.
+UiControlDescription entityAddDialog()
+{
+    UiControlDescription input(string id, string hint)
+    {
+        UiControlDescription field = {
+            kind: UiControlKind.textField, identifier: id, accessibilityName: hint,
+            placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        };
+        field.textField.placeholder = hint;
+        return field;
+    }
+    UiControlDescription choices = {
+        kind: UiControlKind.collection, identifier: attachList, accessibilityName: "Add to entity",
+        minHeight: 260, maxHeight: 260, minWidth: 420,
+    };
+    choices.collection.allowEmpty = true;
+    UiControlDescription dialog = {
+        kind: UiControlKind.modal, identifier: attachDialog, minWidth: 460,
+    };
+    dialog.placement.absolute = true;
+    dialog.modal.variant = UiModalVariant.dialog;
+    dialog.modal.title = "Add to entity";
+    dialog.modal.blocking = true;
+    dialog.modal.dimBackground = true;
+    dialog.modal.acquireFocus = true;
+    dialog.modal.contentSized = true;
+    dialog.modalActions = [
+        UiModalActionDescription(modelerAddAcceptAction, "Add", true, false, false),
+        UiModalActionDescription(modelerAddCancelAction, "Cancel", false, true, true),
+    ];
+    dialog.modalBody = [
+        input(attachSearch, "Search components, files and entities"), choices,
+        input(attachRelation, "Relationship name"), input(attachName, "New entity name"),
+        wrappedLabel(attachError, ""),
+    ];
+    return dialog;
 }

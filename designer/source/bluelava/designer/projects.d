@@ -29,7 +29,8 @@ import bluelava.cooking.source_parser : JavaClass, parseConfigurationLayerJson, 
 import bluelava.core.configuration : settingWindowHeight, settingWindowWidth;
 import bluelava.core.manifest : ConfigurationLayer, ConfigurationScope;
 import bluelava.core.scripting : scriptingApiSettingPrefix;
-import bluelava.core.types : PropertyValueKind, componentIdentifierOf;
+import bluelava.core.types : PropertyValueKind, componentIdentifierOf, TypeDescriptor, TypeCategory,
+    PropertyPersistence, PropertyValue;
 import bluelava.modules.audio.api : SoundSourceComponent, audioCapability;
 import bluelava.modules.input.api : inputCapability;
 import bluelava.modules.physics.api : ColliderComponent, PhysicsMotion, PhysicsShape,
@@ -1244,12 +1245,12 @@ string compositionLabel(const CompositionNode node)
 }
 
 /// Reads the project's manifest and the prefabs its startup instances place in each domain.
-ProjectComposition readProjectComposition(string projectRoot)
+ProjectComposition readProjectComposition(string projectRoot, bool includeUnplaced = false)
 {
-    return readSourceComposition(dirName(manifestFile(projectRoot)), baseName(projectRoot));
+    return readSourceComposition(dirName(manifestFile(projectRoot)), baseName(projectRoot), includeUnplaced);
 }
 
-private ProjectComposition readSourceComposition(string sourceRoot, string defaultName = null)
+private ProjectComposition readSourceComposition(string sourceRoot, string defaultName = null, bool includeUnplaced = false)
 {
     ProjectComposition composition;
     string manifestPath = buildPath(sourceRoot, "manifest.json");
@@ -1312,6 +1313,15 @@ private ProjectComposition readSourceComposition(string sourceRoot, string defau
                     prefabPaths.get(identifier, null));
             }
         }
+    }
+    if (includeUnplaced)
+    {
+        bool[string] placed;
+        foreach (node; composition.nodes)
+            if (node.kind == CompositionNodeKind.prefab) placed[node.prefabIdentifier] = true;
+        foreach (id; prefabs.keys.sort)
+            if (id !in placed)
+                addPrefab(composition, 0, id, id in prefabs, prefabPaths[id]);
     }
     foreach (index; 0 .. composition.nodes.length)
     {
@@ -1584,6 +1594,8 @@ private void addPrefab(ref ProjectComposition composition, size_t domainIndex, s
             inherits: prefab.inherits,
         };
         entity.details ~= "Local identifier: " ~ localId;
+        foreach (screen; jsonTexts(entityValue, "interfaces"))
+            entity.details ~= "Screen: " ~ screen;
         foreach (JSONValue relationship; jsonObjects(entityValue, "relationships"))
         {
             entity.details ~= jsonText(relationship, "name", "") ~ " → " ~ jsonText(relationship, "targetLocalId", "");
@@ -3364,7 +3376,7 @@ string ensureSourceFile(const ProjectComposition composition, string relativePat
 enum string designerSceneDirectory = "designer";
 
 /// Use a project scene in place. External files are checked with their dependencies before publication.
-string importSceneAsset(const ProjectComposition composition, string path, out string error)
+string importSceneAsset(const ProjectComposition composition, string path, out string error, scope void delegate(string) watch = null)
 {
     import bluelava.cooking.cooker : ModelImport;
     try
@@ -3373,6 +3385,7 @@ string importSceneAsset(const ProjectComposition composition, string path, out s
         if (!model.inProject)
         {
             model.prepare();
+            if (watch !is null) foreach (file; model.outputPaths) watch(file);
             model.apply();
         }
         return model.resource();
@@ -3385,7 +3398,7 @@ string importSceneAsset(const ProjectComposition composition, string path, out s
 }
 
 /// Validate before importing. A font already in the project keeps its existing resource path.
-string importInterfaceFont(const ProjectComposition composition, string path, out string error)
+string importInterfaceFont(const ProjectComposition composition, string path, out string error, scope void delegate(string) watch = null)
 {
     import bluelava.sulfur.native : sulfur_font, sulfur_font_create, sulfur_font_destroy, SULFUR_STATUS_SUCCESS;
     import std.path : extension;
@@ -3412,7 +3425,7 @@ string importInterfaceFont(const ProjectComposition composition, string path, ou
         error = ex.msg;
         return null;
     }
-    string pointer = importProjectFile(composition, path, "asset", "fonts", error);
+    string pointer = importProjectFile(composition, path, "asset", "fonts", error, watch);
     return pointer.length == 0 ? null : "content://" ~ pointer;
 }
 
@@ -3484,13 +3497,13 @@ bool validateScreenArtwork(string path, out string error)
 }
 
 /// Validate with the same decoders used for the canvas before copying anything into the game.
-string importScreenBackground(const ProjectComposition composition, string path, out string error)
+string importScreenBackground(const ProjectComposition composition, string path, out string error, scope void delegate(string) watch = null)
 {
     if (!validateScreenArtwork(path, error))
     {
         return null;
     }
-    string pointer = importProjectFile(composition, path, "asset", "backgrounds", error);
+    string pointer = importProjectFile(composition, path, "asset", "backgrounds", error, watch);
     return pointer.length == 0 ? null : "content://" ~ pointer;
 }
 
@@ -3573,7 +3586,7 @@ bool artworkSize(string path, out double width, out double height, out string er
 /// file of a width and height. `changed` names the resources written or read anew.
 string importEntityArtwork(const ProjectComposition composition, string path,
     scope bool delegate(string source, string destination, uint width, uint height, out string error) drawSvg,
-    out string[] changed, out string error)
+    out string[] changed, out string error, scope void delegate(string) watch = null)
 {
     import std.format : format;
     import std.path : extension;
@@ -3589,7 +3602,7 @@ string importEntityArtwork(const ProjectComposition composition, string path,
     {
         return null;
     }
-    string pointer = importProjectFile(composition, path, "asset", "artwork", error);
+    string pointer = importProjectFile(composition, path, "asset", "artwork", error, watch);
     if (pointer.length == 0)
     {
         return null;
@@ -3603,6 +3616,7 @@ string importEntityArtwork(const ProjectComposition composition, string path,
     changed = ["content://" ~ pointer];
     try
     {
+        if (watch !is null) watch(scenePath);
         mkdirRecurse(dirName(scenePath));
         if (extension(path).toLower() == ".svg")
         {
@@ -3612,6 +3626,7 @@ string importEntityArtwork(const ProjectComposition composition, string path,
                 return size == 0 ? 1 : size;
             }
             image = spriteDirectory ~ "/" ~ relative ~ ".png";
+            if (watch !is null) watch(buildPath(composition.sourceRoot, "asset", image));
             if (!drawSvg(buildPath(composition.sourceRoot, "asset", relative),
                 buildPath(composition.sourceRoot, "asset", image), pixels(width), pixels(height), error))
             {
@@ -3645,7 +3660,7 @@ string importEntityArtwork(const ProjectComposition composition, string path,
 }
 
 string importProjectFile(const ProjectComposition composition, string path, string category,
-    string subfolder, out string error)
+    string subfolder, out string error, scope void delegate(string) watch = null)
 {
     if (composition.sourceRoot.length == 0)
     {
@@ -3661,6 +3676,7 @@ string importProjectFile(const ProjectComposition composition, string path, stri
             error = "There is no file at " ~ path ~ ".";
             return null;
         }
+        if (category == "audio" && !validatedSound(source, error).length) return null;
         string relative = relativePath(source, categoryRoot);
         if (!isAbsolute(relative) && !relative.startsWith(".."))
         {
@@ -3678,6 +3694,7 @@ string importProjectFile(const ProjectComposition composition, string path, stri
         }
         if (!exists(target))
         {
+            if (watch !is null) watch(target);
             copy(source, target);
         }
         return "@" ~ category ~ ":" ~ subfolder ~ "/" ~ baseName(target);
@@ -4287,8 +4304,42 @@ private ubyte[] soundWave(bool whale)
     return bytes;
 }
 
+private const(ubyte)[] validatedSound(string source, out string error)
+{
+    import bluelava.sulfur.native;
+    import std.path : extension;
+    import std.file : getSize;
+
+    string ext = extension(source).toLower;
+    const(ubyte)[] bytes;
+    if (!soundExtensions.canFind(ext) || !isFile(source) || getSize(source) > 128 * 1024 * 1024)
+    {
+        error = "Choose a supported audio file up to 128 MiB.";
+        return null;
+    }
+    bytes = cast(const(ubyte)[]) read(source);
+    sulfur_audio_decoder* decoder;
+    if (!bytes.length || sulfur_audio_load_memory(bytes.ptr, bytes.length, &decoder) != SULFUR_STATUS_SUCCESS)
+    {
+        error = "Cannot decode this audio file.";
+        return null;
+    }
+    scope (exit) sulfur_audio_decoder_destroy(decoder);
+    sulfur_audio_decoder_information info;
+    sulfur_audio_resource* resource;
+    if (sulfur_audio_decoder_get_information(decoder, &info) != SULFUR_STATUS_SUCCESS ||
+        sulfur_audio_decoder_create_resource_limited(decoder, &info.format, 128 * 1024 * 1024,
+            &resource) != SULFUR_STATUS_SUCCESS)
+    {
+        error = "Cannot decode this sound within the player memory limit.";
+        return null;
+    }
+    sulfur_audio_resource_destroy(resource);
+    return bytes;
+}
+
 /// Saves an imported or synthesized effect and enables audio for menu-only projects.
-string saveProjectSound(string root, string name, string source, bool whale, out string error)
+string saveProjectSound(string root, string name, string source, bool whale, out string error, scope void delegate(string) watch = null)
 {
     import bluelava.sulfur.native;
     import std.path : extension;
@@ -4329,29 +4380,8 @@ string saveProjectSound(string root, string name, string source, bool whale, out
         const(ubyte)[] bytes;
         if (source.length)
         {
-            if (!soundExtensions.canFind(ext) || !isFile(source) || getSize(source) > 128 * 1024 * 1024)
-            {
-                error = "Choose a supported audio file up to 128 MiB.";
-                return null;
-            }
-            bytes = cast(const(ubyte)[]) read(source);
-            sulfur_audio_decoder* decoder;
-            if (!bytes.length || sulfur_audio_load_memory(bytes.ptr, bytes.length, &decoder) != SULFUR_STATUS_SUCCESS)
-            {
-                error = "Cannot decode this audio file.";
-                return null;
-            }
-            scope (exit) sulfur_audio_decoder_destroy(decoder);
-            sulfur_audio_decoder_information info;
-            sulfur_audio_resource* resource;
-            if (sulfur_audio_decoder_get_information(decoder, &info) != SULFUR_STATUS_SUCCESS ||
-                sulfur_audio_decoder_create_resource_limited(decoder, &info.format, 128 * 1024 * 1024,
-                    &resource) != SULFUR_STATUS_SUCCESS)
-            {
-                error = "Cannot decode this sound within the player memory limit.";
-                return null;
-            }
-            sulfur_audio_resource_destroy(resource);
+            bytes = validatedSound(source, error);
+            if (!bytes.length) return null;
         }
         else
             bytes = soundWave(whale);
@@ -4364,6 +4394,11 @@ string saveProjectSound(string root, string name, string source, bool whale, out
             return null;
         mkdirRecurse(folder);
         import std.stdio : File;
+        if (watch !is null)
+        {
+            watch(path);
+            if (enable) watch(manifestPath);
+        }
         auto output = File(path, "wbx");
         scope (failure)
         {
@@ -8018,4 +8053,268 @@ bool applyRoomStroke(string path, string host, RoomStroke stroke, out string err
     }
     setMember(prefab, "entities", JSONValue(entities));
     return writeOrderedPrefab(path, prefab, error);
+}
+
+/// Add the link and its optional target in one ordered prefab write. Entity ids are local to a prefab.
+bool linkPrefabEntity(string path, string source, string relation, string target, string createName,
+    out string error)
+{
+    JSONValue prefab;
+    if (!readOrderedPrefab(path, prefab, error))
+        return false;
+    auto owner = findEntity(prefab, source);
+    if (owner is null || !relation.length)
+    {
+        error = "Select an entity and enter a relationship name.";
+        return false;
+    }
+    if (relation == sceneHostRelationshipName || relation == sceneCameraRelationshipName)
+    {
+        error = "Use the scene placement or camera controls for this relationship.";
+        return false;
+    }
+    auto links = member(*owner, "relationships");
+    if (links !is null && links.type != JSONType.array)
+    {
+        error = "The existing relationships are not an array.";
+        return false;
+    }
+    if (links !is null)
+        foreach (link; links.array)
+            if (jsonText(link, "name", "") == relation)
+            {
+                error = "This entity already has a relationship named " ~ relation ~ ".";
+                return false;
+            }
+    if (createName.length)
+        target = unusedLocalId(prefab, slugIdentifier(createName, "entity"));
+    else if (source == target || !target.length || findEntity(prefab, target) is null)
+    {
+        error = "Choose a different entity in this prefab or enter a new entity name.";
+        return false;
+    }
+    if (links is null)
+    {
+        setMember(*owner, "relationships", JSONValue(JSONValue[].init));
+        links = member(*owner, "relationships");
+    }
+    JSONValue link = parseJSON(`{}`, JSONOptions.preserveObjectOrder);
+    setMember(link, "name", JSONValue(relation));
+    setMember(link, "targetLocalId", JSONValue(target));
+    links.array ~= link;
+    if (createName.length)
+    {
+        auto created = newEntity(createName, null, [0, 0, 0], null);
+        setMember(created, "localId", JSONValue(target));
+        member(prefab, "entities").array ~= created;
+    }
+    return writeOrderedPrefab(path, prefab, error);
+}
+
+private JSONValue authoringDefault(const PropertyValue value)
+{
+    import std.math : isFinite;
+    final switch (value.kind)
+    {
+        case PropertyValueKind.boolean: return JSONValue(value.booleanValue);
+        case PropertyValueKind.enumeration:
+        case PropertyValueKind.signedInteger: return JSONValue(value.signedValue);
+        case PropertyValueKind.unsignedInteger: return JSONValue(value.unsignedValue);
+        case PropertyValueKind.floatingPoint:
+            return isFinite(value.floatingValue) ? propertyNumber(value.floatingValue) : JSONValue.init;
+        case PropertyValueKind.string: return JSONValue(value.stringValue.length ? value.stringValue : "");
+        case PropertyValueKind.array:
+            JSONValue[] items;
+            foreach (item; value.arrayValue) items ~= authoringDefault(item);
+            return JSONValue(items);
+        case PropertyValueKind.map:
+            auto result = parseJSON(`{}`, JSONOptions.preserveObjectOrder);
+            foreach (entry; value.mapValue) setMember(result, entry.key, authoringDefault(entry.value));
+            return result;
+        case PropertyValueKind.bytes:
+        case PropertyValueKind.unsupported:
+            return JSONValue.init;
+    }
+}
+
+/// Keep transient and read-only runtime state out of newly authored prefabs.
+bool authorableComponent(TypeDescriptor descriptor, out JSONValue component)
+{
+    if (descriptor.category != TypeCategory.component)
+        return false;
+    auto properties = parseJSON(`{}`, JSONOptions.preserveObjectOrder);
+    foreach (field; descriptor.properties)
+    {
+        if (!field.editable || !field.writable || field.persistence != PropertyPersistence.persistent)
+            continue;
+        auto value = field.defaultValue;
+        if (!field.hasDefault) value.kind = field.valueKind;
+        auto initial = authoringDefault(value);
+        if (initial.type != JSONType.null_)
+            setMember(properties, field.identifier, initial);
+    }
+    if (!properties.objectNoRef.length)
+        return false;
+    component = parseJSON(`{}`, JSONOptions.preserveObjectOrder);
+    setMember(component, "typeIdentifier", JSONValue(descriptor.identifier));
+    setMember(component, "properties", properties);
+    return true;
+}
+
+string attachmentProblem(ref ProjectComposition composition, size_t entity, string type, bool removing)
+{
+    bool has(string id)
+    {
+        size_t index;
+        return entityComponent(composition, entity, id, index);
+    }
+    if (!removing && has(type))
+        return "This entity already has " ~ type ~ ".";
+    auto owner = composition.nodes[entity];
+    if (!removing)
+    {
+        if ((type == sceneViewComponentType || type == effectsType) && !has(sceneInstanceComponentType))
+            return "Add a scene instance first.";
+        if ((type == physicsConstraintComponentType || type == physicsMaterialComponentType ||
+            type == physicsColliderComponentType) && !has(physicsBodyComponentType))
+            return "Add a static or dynamic body first. It includes a compatible collider.";
+        if ((type == sceneMountComponentType || type == "bluelava.scene.node") &&
+            (has(sceneInstanceComponentType) || has(sceneMountComponentType) || has("bluelava.scene.node")))
+            return "This entity already has a scene representation.";
+        if (type == sceneInstanceComponentType && (has(sceneMountComponentType) || has("bluelava.scene.node")))
+            return "Remove the mounted scene or node first.";
+        if (type == "bluelava.scene.node" && !owner.sceneHost.length)
+            return "Place the entity in a scene before binding a node.";
+        return null;
+    }
+    if (type == sceneInstanceComponentType)
+    {
+        if (has(sceneViewComponentType) || has(effectsType) || owner.sceneCamera.length)
+            return "Remove the scene view, effects and camera assignment first.";
+        foreach (node; composition.nodes)
+            if (node.kind == CompositionNodeKind.entity && node.prefabPath == owner.prefabPath &&
+                node.sceneHost == owner.localId)
+                return "This scene still hosts " ~ node.name ~ ".";
+    }
+    if (type == physicsColliderComponentType && has(physicsBodyComponentType))
+        return "Remove the physics body and collider together from the body row.";
+    if (type == physicsBodyComponentType && (has(physicsMaterialComponentType) || has(physicsConstraintComponentType)))
+        return "Remove the physics material and constraints first.";
+    if (type == transformComponentType && has(physicsBodyComponentType))
+        return "Remove the physics body before its transform.";
+    if (owner.gameCamera && (type == sceneMountComponentType || type == "bluelava.scene.node"))
+        return "Choose another game camera first.";
+    return null;
+}
+
+/// A screen has a real, reusable prefab entity even in a menu-only project.
+/// This prefab is not a startup instance and never changes which screens are displayed.
+bool linkScreen(string root, string resource, string path, string localId, out string error,
+    string* createdPath = null)
+{
+    if (!path.length)
+    {
+        if (!resource.startsWith("content://@ui:") || resource.length == "content://@ui:".length)
+        {
+            error = "Choose a screen with a valid identifier.";
+            return false;
+        }
+        string name = resource["content://@ui:".length .. $];
+        string id = "screen-" ~ slugIdentifier(name, "ui");
+        ProjectComposition workspace;
+        workspace.sourceRoot = root;
+        auto paths = projectPrefabFiles(workspace);
+        string base = id;
+        for (size_t i = 2; id in paths || exists(buildPath(root, "prefab", id ~ ".json")); i++)
+            id = base ~ "-" ~ i.to!string;
+        path = buildPath(root, "prefab", id ~ ".json");
+        auto prefab = parseJSON(`{"identifier":"","entities":[{"localId":"screen","name":"","interfaces":[]}]}`,
+            JSONOptions.preserveObjectOrder);
+        prefab["identifier"] = id;
+        prefab["entities"][0]["name"] = name;
+        prefab["entities"][0]["interfaces"] = [resource];
+        try
+        {
+            if (exists(dirName(path)) && isSymlink(dirName(path)))
+                throw new Exception("Cannot create a screen entity in a linked prefab folder.");
+            mkdirRecurse(dirName(path));
+            if (!writeOrderedPrefab(path, prefab, error)) return false;
+            if (createdPath !is null) *createdPath = path;
+            return true;
+        }
+        catch (Exception ex) { error = ex.msg; return false; }
+    }
+    JSONValue prefab;
+    if (!readOrderedPrefab(path, prefab, error)) return false;
+    auto entity = findEntity(prefab, localId);
+    if (!entity)
+    {
+        error = "The selected entity no longer exists.";
+        return false;
+    }
+    auto list = member(*entity, "interfaces");
+    if (list is null)
+        setMember(*entity, "interfaces", JSONValue([resource]));
+    else if (list.type != JSONType.array || list.array.canFind(JSONValue(resource)))
+    {
+        error = "Check the screen links. This screen may already be assigned.";
+        return false;
+    }
+    else list.array ~= JSONValue(resource);
+    return writeOrderedPrefab(path, prefab, error);
+}
+
+bool updateScreenLinks(string root, string oldResource, string replacement, out string error)
+{
+    ProjectComposition workspace;
+    workspace.sourceRoot = root;
+    foreach (path; projectPrefabFiles(workspace).values)
+    {
+        JSONValue prefab;
+        if (!readOrderedPrefab(path, prefab, error)) return false;
+        bool changed;
+        foreach (entity; jsonObjects(prefab, "entities"))
+        {
+            auto list = member(entity, "interfaces");
+            if (!list || list.type != JSONType.array || !list.array.canFind(JSONValue(oldResource))) continue;
+            JSONValue[] next;
+            foreach (item; list.array)
+                if (item != JSONValue(oldResource)) next ~= item;
+                else if (replacement.length) next ~= JSONValue(replacement);
+            auto target = findEntity(prefab, jsonText(entity, "localId", "root"));
+            if (target) setMember(*target, "interfaces", JSONValue(next));
+            changed = true;
+        }
+        if (changed && !writeOrderedPrefab(path, prefab, error)) return false;
+    }
+    return true;
+}
+
+
+bool createSoundOwner(string root, string resource, out string error)
+{
+    import std.path : stripExtension;
+    auto name = stripExtension(baseName(resource["content://@audio:".length .. $]));
+    string stem = "sound-" ~ slugIdentifier(name, "audio");
+    auto id = stem;
+    ProjectComposition workspace;
+    workspace.sourceRoot = root;
+    auto paths = projectPrefabFiles(workspace);
+    for (size_t i = 2; id in paths || exists(buildPath(root, "prefab", id ~ ".json")); ++i)
+        id = stem ~ "-" ~ i.to!string;
+    auto prefab = parseJSON(`{"identifier":"","entities":[{"localId":"sound","name":"","components":[]}]}`,
+        JSONOptions.preserveObjectOrder);
+    prefab["identifier"] = id;
+    prefab["entities"][0]["name"] = name;
+    auto component = newAudioSource([0, 0, 0]);
+    component["properties"]["resource"] = resource;
+    prefab["entities"][0]["components"] = [component];
+    auto folder = buildPath(root, "prefab");
+    try
+    {
+        if (exists(folder) && isSymlink(folder)) throw new Exception("Cannot use a linked prefab folder.");
+        mkdirRecurse(folder);
+        return writeOrderedPrefab(buildPath(folder, id ~ ".json"), prefab, error);
+    }
+    catch (Exception ex) { error = ex.msg; return false; }
 }

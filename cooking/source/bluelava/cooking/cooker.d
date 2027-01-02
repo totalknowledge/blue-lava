@@ -373,6 +373,8 @@ final class ModelImport
         return child(game, "scene/" ~ relative);
     }
 
+    string[] outputPaths() { return files.keys; }
+
     string dependencyPrefix() const
     {
         return resource()[0 .. $ - baseName(relative).length];

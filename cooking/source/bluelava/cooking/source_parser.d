@@ -936,6 +936,7 @@ public bool parsePrefabJson(string jsonText, string fallbackId, out Prefab prefa
                     ent.name = jStr(item, "name", ent.localId);
                     ent.description = jStr(item, "description");
                     ent.tags = jStrList(item, "tags");
+                    ent.interfaces = jStrList(item, "interfaces");
                     ent.scripts = jStrList(item, "scripts");
                     string act = jStr(item, "activation", "inherit").toLower();
                     if (act == "active") ent.activation = PrefabActivation.active;

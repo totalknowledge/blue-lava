@@ -1497,6 +1497,7 @@ package bool encodePrefabRecord(string pointer, const ref Prefab prefab, out Bso
             BsonEntry("name", BsonValue.fromString(entity.name)),
             BsonEntry("description", BsonValue.fromString(entity.description)),
             BsonEntry("tags", encodeStringList(entity.tags)),
+            BsonEntry("interfaces", encodeStringList(entity.interfaces)),
             BsonEntry("scripts", encodeStringList(entity.scripts)),
             BsonEntry("activation", BsonValue.fromInt32(cast(int) entity.activation)),
             BsonEntry("components", BsonValue.fromArray(componentsArray)),
@@ -1553,6 +1554,8 @@ package bool decodePrefabRecord(const BsonValue record, out Prefab prefab, out s
             error = "prefab entity '" ~ entity.localId ~ "': " ~ error;
             return false;
         }
+        if (entityDoc.tryGet("interfaces", field))
+            entity.interfaces = decodeStringList(field);
         if (entityDoc.tryGet("tags", field))
         {
             entity.tags = decodeStringList(field);

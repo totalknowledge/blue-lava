@@ -77,6 +77,8 @@ struct PrefabEntityTemplate
     PrefabComponentTemplate[] components;
     PrefabRelationshipTemplate[] relationships;
     string[] scripts;
+    /// Screens whose resources belong to this entity. Startup visibility stays in the manifest.
+    string[] interfaces;
 }
 
 /// Reusable, database-independent game entity and hierarchy definition.
