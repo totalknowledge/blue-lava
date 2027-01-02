@@ -11290,6 +11290,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         bool group = uiRows.length > 1;
         groupText = group;
         mixedText = false;
+        bool single = uiDocument !is null && uiRows.length == 1 && uiSelected < uiDocument.nodes.length;
+        cast(void) ui.setVisible(ui.findControl(designerVisibleIdentifier), single);
+        if (single)
+            setChecked(designerVisibleIdentifier, uiDocument.controlFlag(uiSelected, "visible"));
         cast(void) ui.setVisible(ui.findControl(groupFlags), group);
         cast(void) ui.setEnabled(ui.findControl(clearControls), uiRows.length != 0);
         cast(void) ui.setEnabled(ui.findControl(designerTextField), uiRows.length != 0);
@@ -13164,6 +13168,21 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     private bool handleDesignerEvent(const UiEvent event)
     {
+        if (event.controlIdentifier == designerVisibleIdentifier && event.kind == UiEventKind.checkboxChanged)
+        {
+            bool visible = event.value == 1;
+            if (!applyingFields && event.source != UiActivationSource.programmatic &&
+                uiDocument !is null && uiRows.length == 1 && uiSelected < uiDocument.nodes.length &&
+                uiDocument.controlFlag(uiSelected, "visible") != visible)
+            {
+                commitInterfaceFields();
+                uiDocument.setControlFlag(uiSelected, "visible", visible);
+                uiDirty = true;
+                saveInterface(visible ? "Show control" : "Hide control");
+                showInterface(uiSelected);
+            }
+            return true;
+        }
         if (event.kind == UiEventKind.dropdownSelectionChanged &&
             (event.controlIdentifier == groupVisible || event.controlIdentifier == groupEnabled))
         {

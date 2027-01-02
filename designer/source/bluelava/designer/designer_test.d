@@ -5661,16 +5661,16 @@ unittest
     assert(boxes[b].x == 1000 - 10 - 50 && boxes[b].y == 10 + (480 - 30) / 2.0);
     assert(previewHit(boxes, 50, 30) == a && previewHit(boxes, 500, 250) == 0);
 
-    // Selecting inside the hidden column shows it, and it takes its place again.
+    // Hierarchy selection never overrides visibility. Show hidden reveals the subtree.
     size_t hint = document.findIdentifier("hint");
     boxes = layoutInterface(document, hint, &measure);
+    assert(!boxes[side].shown && !boxes[hint].shown);
+    boxes = layoutInterface(document, hint, &measure, true);
     assert(boxes[side].shown && boxes[side].revealed && boxes[hint].shown && boxes[side].width == 200);
     assert(boxes[hint].width == 64 && boxes[hint].x == boxes[side].x);
     assert(previewHit(boxes, boxes[hint].x + 1, boxes[hint].y + 1) == hint);
-    assert(!boxes[0].allRevealed);
 
-    // A file whose drawn controls all start hidden, like a game's menu and HUD before its scripts
-    // run, previews every control instead of an empty screen.
+    // Even the last drawn control can be hidden without enabling Show hidden.
     string menus = buildPath(root, "menus.json");
     write(menus, `{"root": {"kind": "row", "identifier": "viewport", "children": [
         {"kind": "column", "identifier": "hud", "visible": false, "children": [
@@ -5682,7 +5682,9 @@ unittest
     InterfaceDocument hidden = InterfaceDocument.load(menus, error);
     assert(hidden !is null, error);
     boxes = layoutInterface(hidden, 0, &measure);
-    assert(boxes[0].allRevealed);
+    foreach (name; ["hud", "score", "panel", "play", "quit"])
+        assert(!boxes[hidden.findIdentifier(name)].shown, name);
+    boxes = layoutInterface(hidden, 0, &measure, true);
     foreach (name; ["hud", "score", "panel", "play", "quit"])
     {
         size_t row = hidden.findIdentifier(name);
@@ -9926,11 +9928,13 @@ unittest
     assert(canvas.rows == [2, 3] && canvas.active == 3);
     assert(ui.selected.canFind(500003UL) && ui.selected.canFind(500004UL));
     assert(ui.texts[designerSelectionIdentifier].canFind("Mixed text"));
+    assert(!ui.visible[designerVisibleIdentifier]);
     assert(ui.dropdownChoice[groupVisible] == 1 && ui.dropdownChoice[groupEnabled] == 2);
     controller.canvasSelected(3, true);
     assert(canvas.rows == [2] && ui.selected == [500003UL]);
     controller.canvasSelected(2, true);
     assert(!canvas.rows.length && !ui.selected.length);
+    assert(!ui.visible[designerVisibleIdentifier]);
     void range(size_t first, size_t last)
     {
         ui.selected = null;
@@ -10946,4 +10950,127 @@ unittest
     edited.controlIdentifier = flowSearchIdentifier;
     controller.onUiEvent(edited);
     assert(rowOf(flowStepsIdentifier, "Help") != 0 && rowOf(flowStepsIdentifier, "Quit") == 0);
+}
+
+
+// Visibility is authored per control. Show hidden affects only the editor canvas.
+unittest
+{
+    import bluelava.cooking.cooker : ContentCooker;
+    import bluelava.wardrobe.resource : WardrobeResourceProvider;
+    import bluelava.modules.ui.manager : UiInterfaceManager, UiInstantiateOptions;
+
+    static final class VisibilityCanvas : InterfaceCanvas
+    {
+        bool shown, reveal;
+        size_t active;
+        void setListener(InterfaceCanvasListener listener) {}
+        void show(InterfaceDocument document, size_t selected, bool hidden, size_t preview, size_t[] selection)
+        {
+            active = selected;
+            reveal = hidden;
+            if (document !is null && document.nodes.length > 1)
+                shown = layoutInterface(document, selected, null, hidden)[1].shown;
+        }
+        void setVisible(bool value) {}
+        void previewMotion(bool value) {}
+        bool cancelDrag() { return false; }
+        bool controlBounds(size_t row, out double x, out double y, out double w, out double h) { return false; }
+    }
+
+    auto root = scratchDirectory("control-visibility");
+    scope(exit) rmdirRecurse(root);
+    auto project = buildPath(root, "demo");
+    writeBareProject(project, "demo", "Demo");
+    auto game = buildPath(project, "project", "game");
+    write(buildPath(game,"manifest.json"), `{"identifier":"demo","title":"Demo","version":"1.0.0",` ~
+        `"license":"MIT","engineCompatibility":{"minimum":"0.1.0"},"supportedEnvironments":["client"]}`);
+    mkdirRecurse(buildPath(game, "ui"));
+    auto path = buildPath(game, "ui", "menu.json");
+    write(path, `{"identifier":"menu","root":{"kind":"column","identifier":"screen","children":[` ~
+        `{"kind":"button","identifier":"play","text":"Play"}]}}`);
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli",
+        new ProjectCatalog(buildPath(root, "settings.json"), root));
+    auto canvas = new VisibilityCanvas;
+    controller.attachCanvas(canvas);
+    controller.startup(project);
+    controller.onUiEvent(buttonEvent(moduleDesignerIdentifier));
+
+    void toggle(string id, bool checked)
+    {
+        UiEvent event;
+        event.controlIdentifier = id;
+        event.kind = UiEventKind.checkboxChanged;
+        event.value = checked ? 1 : 0;
+        controller.onUiEvent(event);
+    }
+    void verify(bool visible)
+    {
+        string error;
+        auto reopened = InterfaceDocument.load(path, error);
+        assert(reopened !is null, error);
+        assert(reopened.controlFlag(1, "visible") == visible);
+        assert(canvas.shown == (visible || canvas.reveal));
+        assert(ui.values[designerVisibleIdentifier] == (visible ? 1 : 0));
+        // Instantiate the cooked definition through Player's UI manager, without a window.
+        auto report = (new ContentCooker).cookProject(project);
+        assert(report.ok, report.diagnostics.to!string);
+        auto db = WardrobeResourceProvider.open(report.packages[0].databasePath);
+        assert(db !is null);
+        scope(exit) db.destroy();
+        UiDefinition definition;
+        assert(db.loadUiDefinition("menu", definition, error), error);
+        auto player = new FakeUi;
+        import bluelava.core.context : EngineContext;
+        auto engine = EngineContext.create();
+        scope(exit) engine.destroy();
+        auto manager = new UiInterfaceManager(engine, player);
+        scope(exit) manager.destroy();
+        UiInstantiateOptions options;
+        options.instanceIdentifier = "runtime";
+        UiInterfaceHandle handle;
+        UiFailure failure;
+        assert(manager.instantiateDefinition(definition, "", options, handle, failure) == UiStatus.success,
+            failure.describe());
+        assert(player.created["runtime/play"].visible == visible);
+    }
+    controller.canvasSelected(1);
+    assert(ui.visible[designerVisibleIdentifier]);
+    auto original = readText(path);
+    verify(true);
+    toggle(designerVisibleIdentifier, true);
+    assert(readText(path) == original);
+    toggle(designerVisibleIdentifier, false);
+    assert(canvas.active == 1 && !canvas.shown);
+    assert(ui.items[500002].text.canFind("(hidden)"));
+    verify(false);
+    assert(controller.undo() && readText(path) == original);
+    verify(true);
+    assert(controller.redo());
+    verify(false);
+    auto saved = readText(path);
+    toggle(designerShowHiddenIdentifier, true);
+    assert(canvas.reveal && readText(path) == saved);
+    verify(false);
+    toggle(designerVisibleIdentifier, true);
+    verify(true);
+    assert(controller.undo());
+    verify(false);
+    assert(controller.redo());
+    verify(true);
+    toggle(designerVisibleIdentifier, false);
+    verify(false);
+    toggle(designerShowHiddenIdentifier, false);
+    assert(!canvas.reveal && !canvas.shown);
+    controller.canvasSelected(0);
+    UiEvent select;
+    select.kind = UiEventKind.collectionSelectionChanged;
+    select.controlIdentifier = designerTreeIdentifier;
+    select.itemId = 500002;
+    select.flag = true;
+    controller.onUiEvent(select);
+    assert(canvas.active == 1 && !canvas.shown && ui.values[designerVisibleIdentifier] == 0);
+    toggle(designerVisibleIdentifier, true);
+    verify(true);
 }

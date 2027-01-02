@@ -142,6 +142,7 @@ enum soundImport = soundDialog ~ ".import";
 enum soundSource = soundDialog ~ ".source";
 enum soundName = soundDialog ~ ".name";
 enum soundError = soundDialog ~ ".error";
+enum designerVisibleIdentifier = "designer.ui.visible";
 enum designerShowHiddenIdentifier = "designer.ui.show-hidden";
 enum designerToolPrefix = "designer.ui.tool.";
 enum designerIdentifierField = "designer.ui.identifier";
@@ -912,6 +913,9 @@ private UiControlDescription designerPage()
     };
     auto bindingFieldGroup = designerField(designerBindingField, "Binding", "type:property, setting:id, script:name");
     bindingFieldGroup.identifier = designerBindingField ~ ".group";
+    auto visible = checkbox(designerVisibleIdentifier, "Visible");
+    visible.accessibilityName = "Visible in Player";
+    visible.visible = false;
     auto flagChoices = [UiDropdownItem(1, 0, 1, "Mixed"), UiDropdownItem(2, 0, 2, "Yes"),
         UiDropdownItem(3, 0, 3, "No")];
     UiControlDescription common = {
@@ -928,6 +932,7 @@ private UiControlDescription designerPage()
         ambientInterval,
         selection,
         size,
+        visible,
         common,
         designerField(designerIdentifierField, "Identifier", "Control identifier"),
         textFieldGroup,

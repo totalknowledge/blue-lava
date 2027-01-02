@@ -62,7 +62,6 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
     private bool[] rowShown;
     private bool[] rowRevealed;
     private bool[] rowDisabled;
-    private bool allRevealed;
     private string previewError;
     private bool motionPlaying;
 
@@ -309,7 +308,6 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         rowDisabled = null;
         rowLayouts = null;
         resizeAxes = typeof(resizeAxes).init;
-        allRevealed = false;
         previewError = null;
         if (document is null)
         {
@@ -374,7 +372,6 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         rowRevealed = new bool[count];
         rowDisabled = new bool[count];
         rowLayouts = new RowLayout[count];
-        auto authoredVisible = new bool[count];
         auto effectiveVisible = new bool[count];
         auto previewIds = new string[count];
         bool[string] usedIds;
@@ -388,32 +385,9 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
             {
                 continue;
             }
-            authoredVisible[row] = descriptions[row].visible;
-            effectiveVisible[row] = showHidden || authoredVisible[row];
-        }
-
-        if (count != 0 && !drawsAnything(effectiveVisible))
-        {
-            allRevealed = true;
-            foreach (row; 0 .. count)
-            {
-                if (!effectiveVisible[row])
-                {
-                    effectiveVisible[row] = true;
-                    rowRevealed[row] = true;
-                }
-            }
-        }
-        foreach (row; selection)
-        {
-            for (size_t at = row; at < count; at = document.nodes[at].parent)
-            {
-                if (!effectiveVisible[at])
-                {
-                    effectiveVisible[at] = true;
-                    rowRevealed[at] = !authoredVisible[at];
-                }
-            }
+            // The hierarchy can select hidden rows without changing the preview.
+            rowRevealed[row] = showHidden && !descriptions[row].visible;
+            effectiveVisible[row] = showHidden || descriptions[row].visible;
         }
 
         foreach (row; 0 .. count)
@@ -666,27 +640,6 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         GraphicsExtent targetExtent = uiExtent.width > 0 && uiExtent.height > 0 ?
             uiExtent : GraphicsExtent(transform.targetWidth, transform.targetHeight);
         previewUi.setPreviewRegion(0, 0, targetExtent.width, targetExtent.height, reference[0], reference[1]);
-    }
-
-    private bool drawsAnything(const bool[] effectiveVisible) const
-    {
-        foreach (row, node; document.nodes)
-        {
-            if (isContainerKind(node.kind))
-            {
-                continue;
-            }
-            bool shown = true;
-            for (size_t at = row; at != size_t.max && shown; at = document.nodes[at].parent)
-            {
-                shown = effectiveVisible[at];
-            }
-            if (shown)
-            {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static bool isContainerKind(string kind)
@@ -1127,8 +1080,7 @@ final class SulfurInterfaceCanvas : InterfaceCanvas
         double[4] framed = [transform.frameX, transform.frameY, transform.frameWidth, transform.frameHeight];
         sulfur_graphics_context* native = graphicsAccess.nativeGraphics();
         string caption = fileLabel() ~ " · " ~ reference[0].to!string ~ " × " ~ reference[1].to!string ~
-            (showHidden ? " · showing hidden controls" : allRevealed ?
-            " · everything starts hidden, so all controls show" : " · hidden controls show when selected");
+            (showHidden ? " · showing hidden controls" : "");
         reportLayer("backdrop", backdrop.draw(native, target, frame.extent(), frame.scale(),
             BackdropKey(bounds, frame.extent(), framed, caption), (sulfur_graphics_target* layer) {
                 cast(void) sulfur_graphics_set_orthographic(layer, 0, width, 0, height);
