@@ -113,6 +113,9 @@ unittest
     assert(line.canFind(`showPage("options")`), line);
     assert(graph.nodes[graph.find("page/chess-menu/options-page")].inferred);
     cast(void) graph.linkOf("page/chess-menu/options-page", menu, "Back");
+    const updated = updateFlow(graph, readFlow(project, null, false));
+    assert(updated.links.length == graph.links.length && updated.nodes.length == graph.nodes.length, describe(updated));
+    cast(void) updated.linkOf("cutscene/startup", "session/mainMenu", "ends");
 
     // Nothing lies on anything else, and a picture of everything holds all of it.
     const shown = arrangeFlow(graph);
@@ -379,6 +382,9 @@ unittest
     auto read = FlowNotes.load(folder);
     assert(read.places["screen/\"odd\" name"] == [12.0, -7.0]);
     assert(read.pages == notes.pages && read.text() == notes.text());
+    assert(read.renameScreen("title", "front") && read.pages["front"]["root"] && "title" !in read.pages);
+    assert(read.renameScreen("\"odd\" name", "even") && "screen/even" in read.places && read.places.length == 1);
+    assert(!read.renameScreen("none", "other"));
     write(FlowNotes.file(folder), "[");
     assert(FlowNotes.load(folder).places.length == 0);
 }

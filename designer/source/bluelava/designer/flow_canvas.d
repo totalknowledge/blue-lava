@@ -188,6 +188,20 @@ final class SulfurFlowCanvas : FlowCanvas
         redraw();
     }
 
+    /// Where a node is on the canvas now, from the canvas's corner, for tests that use the pointer.
+    bool nodePlace(string id, out FlowBox place) const
+    {
+        size_t found = graph.find(id);
+        if (found == size_t.max)
+        {
+            return false;
+        }
+        const shown = graph.nodes[found];
+        place = FlowBox(view.toScreenX(shown.x), view.toScreenY(shown.y), flowNodeWidth * view.scale,
+            flowNodeHeight * view.scale);
+        return true;
+    }
+
     private void redraw()
     {
         if (image.isValid())

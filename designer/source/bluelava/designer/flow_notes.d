@@ -8,7 +8,7 @@ module bluelava.designer.flow_notes;
 import std.algorithm.sorting : sort;
 import std.array : array;
 import std.file : exists, isFile, readText;
-import std.json : JSONType, JSONValue, parseJSON;
+import std.json : JSONOptions, JSONType, JSONValue, parseJSON;
 import std.path : buildPath;
 
 struct FlowNotes
@@ -76,7 +76,7 @@ struct FlowNotes
         foreach (id; places.byKey.array.sort)
         {
             const place = places[id];
-            result ~= comma ~ "    " ~ JSONValue(id).toString ~ ": [" ~ lrint(place[0]).to!string ~ ", " ~
+            result ~= comma ~ "    " ~ quoted(id) ~ ": [" ~ lrint(place[0]).to!string ~ ", " ~
                 lrint(place[1]).to!string ~ "]";
             comma = ",\n";
         }
@@ -90,17 +90,49 @@ struct FlowNotes
         string comma = "\n";
         foreach (screen; pages.byKey.array.sort)
         {
-            result ~= comma ~ "    " ~ JSONValue(screen).toString ~ ": {";
+            result ~= comma ~ "    " ~ quoted(screen) ~ ": {";
             comma = "";
             foreach (control; pages[screen].byKey.array.sort)
             {
-                result ~= comma ~ JSONValue(control).toString ~ ": " ~ (pages[screen][control] ? "true" : "false");
+                result ~= comma ~ quoted(control) ~ ": " ~ (pages[screen][control] ? "true" : "false");
                 comma = ", ";
             }
             result ~= "}";
             comma = ",\n";
         }
         return result ~ (pages.length == 0 ? "" : "\n  ") ~ "}";
+    }
+
+    /// Keeps what belongs to a screen whose file was renamed. Returns whether there was anything.
+    bool renameScreen(string from, string to)
+    {
+        import std.algorithm.searching : startsWith;
+        bool found;
+        foreach (id; places.keys)
+        {
+            foreach (kind; ["screen/", "page/", "dialog/"])
+            {
+                string old = kind ~ from;
+                if (id == old || id.startsWith(old ~ "/"))
+                {
+                    places[kind ~ to ~ id[old.length .. $]] = places[id];
+                    places.remove(id);
+                    found = true;
+                }
+            }
+        }
+        if (auto known = from in pages)
+        {
+            pages[to] = *known;
+            pages.remove(from);
+            found = true;
+        }
+        return found;
+    }
+
+    private static string quoted(string text)
+    {
+        return JSONValue(text).toString(JSONOptions.doNotEscapeSlashes);
     }
 
     private static JSONValue emptyObject()

@@ -11254,6 +11254,22 @@ unittest
     assert(rowOf(flowStepsIdentifier, "Help") != 0 && rowOf(flowStepsIdentifier, "Quit") == 0);
 }
 
+// A file that was read and not changed is written back as it was, whatever its layout.
+unittest
+{
+    import bluelava.designer.json_text : JsonLayout, prettyJson, setMember;
+    import std.json : JSONOptions, JSONValue, parseJSON;
+
+    string text = "{\n  \"b\": { \"x\" : 1.50, \"path\": \"a\\/b \\u00e9\" },\n  \"a\": [1,  2e3, [ ], {}, [true ,null, -0.25]],\n" ~
+        "  \"c\": {\"k\\\"ey\":   {\"deep\" : [ \"one\",\"two\" ]}}\n}";
+    auto layout = JsonLayout.of(text);
+    auto value = parseJSON(text, JSONOptions.preserveObjectOrder);
+    assert(prettyJson(value, "", &layout) == text, prettyJson(value, "", &layout));
+    setMember(value, "a", JSONValue(1));
+    string changed = prettyJson(value, "", &layout);
+    assert(changed[0 .. 20] == text[0 .. 20]);
+}
+
 /// Keeps what the Flow Editor draws, and plays the pointer.
 private final class FakeFlowCanvas : FlowCanvas
 {

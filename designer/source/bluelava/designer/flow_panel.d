@@ -1043,7 +1043,8 @@ final class FlowPanel : FlowCanvasListener
     private void showDetails(size_t node, size_t edge)
     {
         string title = "Choose a step or a line";
-        string details = "Lines show what leads from one step to the next.";
+        string details = "Lines show what leads from one step to the next. Drag from the dot below a screen to " ~
+            "another step to connect them, and drag a step to move it.";
         bool canOpen;
         string group;
         if (node != size_t.max)
@@ -1053,6 +1054,12 @@ final class FlowPanel : FlowCanvasListener
             details = step.detail ~ "." ~ (step.relative.length == 0 ? "" : " " ~ step.relative) ~ (step.inferred ?
                 "\nDesigner concluded that this is a page, because parts of the screen are shown one at a time. " ~
                 "Correct it under Pages." : "");
+            if (step.candidates.length != 0)
+            {
+                import std.array : join;
+                details ~= "\nNothing says which file this script is built from. It may be any of " ~
+                    step.candidates.join(", ") ~ ".";
+            }
             canOpen = step.relative.length != 0 && (step.kind == FlowNodeKind.script || step.kind ==
                 FlowNodeKind.screen || step.kind == FlowNodeKind.page || step.kind == FlowNodeKind.dialog ||
                 step.kind == FlowNodeKind.domain);
@@ -1084,7 +1091,7 @@ final class FlowPanel : FlowCanvasListener
             }
             UiCollectionItem item;
             item.id = nextItem++;
-            item.text = linkText(link, whole ? size_t.max : node);
+            item.text = linkText(link, node);
             cast(void) ui.insertCollectionItem(list, item);
             linkIds[item.id] = index;
         }
@@ -1098,6 +1105,7 @@ final class FlowPanel : FlowCanvasListener
         size_t row;
         InterfaceDocument document = openButton(row);
         setShown(flowEditorIdentifier, document !is null);
+        setShown(flowAdviceIdentifier, false);
         bool whole = document !is null && graph.nodes[node].kind != FlowNodeKind.dialog && graph.nodes[node].opensFirst;
         setShown(flowStartupIdentifier, whole);
         showParts(node, document);
@@ -1109,8 +1117,12 @@ final class FlowPanel : FlowCanvasListener
         if (whole)
         {
             string resource = resourceOf(shownStep.relative);
-            cast(void) ui.setValue(ui.findControl(flowStartupIdentifier),
-                resource.length != 0 && editing.startup() == resource ? 1 : 0);
+            bool chosenHere = resource.length != 0 && editing.startup() == resource;
+            // Another entry of the manifest can open the screen too, and is not the Designer's to change.
+            bool elsewhere = !chosenHere && graph.links.canFind!(link => link.to == node && link.kind.length == 0 &&
+                link.source == FlowLinkSource.json && link.note == startupNote);
+            cast(void) ui.setValue(ui.findControl(flowStartupIdentifier), chosenHere || elsewhere ? 1 : 0);
+            cast(void) ui.setEnabled(ui.findControl(flowStartupIdentifier), !elsewhere);
         }
         size_t to = pending.length == 0 ? size_t.max : graph.find(pending);
         string[] labels = [shownStep.buttons.length == 0 ? "No buttons yet" : "Choose a button"];

@@ -6,7 +6,7 @@ module designer_window_test;
 import core.thread : Thread;
 import core.time : MonoTime, msecs;
 import std.conv : to;
-import std.file : exists, mkdirRecurse, rmdirRecurse, tempDir, write;
+import std.file : exists, mkdirRecurse, readText, rmdirRecurse, tempDir, write;
 import std.path : buildPath;
 import std.process : environment;
 import std.stdio : writefln;
@@ -276,6 +276,33 @@ private struct Fixture
         point(identifier, x, y);
         run(2);
         button(index, false);
+    }
+
+    /// Drags a step of the Flow Editor, or the dot below it, by a distance or to the middle of another step.
+    void dragFlow(Canvas)(Canvas canvas, string from, bool dot, string to, double x = 0, double y = 0)
+    {
+        import std.traits : Parameters;
+        double left, top, width, height;
+        assert((cast(UiControlGeometry) ui).controlBounds(find(flowSurfaceIdentifier), left, top, width, height) ==
+            UiStatus.success);
+        Parameters!(Canvas.nodePlace)[1] place;
+        assert(canvas.nodePlace(from, place), from);
+        double startX = place.x + place.width / 2 - width / 2;
+        double startY = place.y + (dot ? place.height : place.height / 2) - height / 2;
+        double endX = startX + x, endY = startY + y;
+        if (to.length != 0)
+        {
+            assert(canvas.nodePlace(to, place), to);
+            endX = place.x + place.width / 2 - width / 2;
+            endY = place.y + place.height / 2 - height / 2;
+        }
+        point(flowSurfaceIdentifier, startX, startY);
+        button(leftButton, true);
+        point(flowSurfaceIdentifier, (startX + endX) / 2, (startY + endY) / 2);
+        run(2);
+        point(flowSurfaceIdentifier, endX, endY);
+        run(2);
+        button(leftButton, false);
     }
 
     /// Prints the processor time of a frame, which on a software Vulkan driver includes the drawing. Every tick
@@ -955,6 +982,27 @@ unittest
         });
         fixture.expectInterface("fitting the flow", { fixture.click(flowFitIdentifier); });
         fixture.expectIdle("The moved flow");
+        static if (__traits(hasMember, SulfurFlowCanvas, "nodePlace"))
+        {
+            import std.algorithm.searching : canFind;
+            controller.flow().finish();
+            fixture.click(flowFitIdentifier);
+            fixture.settle("the whole flow");
+            string manifest = buildPath(game, "manifest.json");
+            string notes = buildPath(game, ".bluelava", "flow.json");
+            immutable authored = readText(manifest);
+            fixture.expectInterface("moving a step", { fixture.dragFlow(flowCanvas, "screen/hud", false, null, 60, 30); });
+            assert(readText(notes).canFind("screen/hud"), readText(notes));
+            assert(readText(manifest) == authored);
+            fixture.expectInterface("connecting a screen with a step", {
+                fixture.dragFlow(flowCanvas, "screen/hud", true, "session/active");
+            });
+            string asked;
+            assert(fixture.ui.text(fixture.find("designer.flow.details"), asked) == UiStatus.success);
+            assert(asked.canFind("leads to Playing"), asked);
+            assert(controller.undo() && !exists(notes) && readText(manifest) == authored);
+            fixture.expectIdle("The undone flow");
+        }
     }
     fixture.expectInterface("opening the script editor", { fixture.openScripts(); });
     fixture.expectIdle("The Script Editor");

@@ -2698,7 +2698,6 @@ private UiControlDescription flowEditor()
             flowRow("Action", inlineSelect(flowActionIdentifier, "What the click does")),
             flowRow("Target", inlineSelect(flowTargetIdentifier, "What the action is for")),
             flowRow("Value", flowField(flowValueIdentifier, "Value", "true, false, number or text")),
-            wrappedLabel(flowAdviceIdentifier, ""),
         ],
     };
     return editor;
@@ -2778,6 +2777,8 @@ private UiControlDescription flowPage()
     group.visible = false;
     UiControlDescription startup = checkbox(flowStartupIdentifier, "Open when the game starts");
     startup.visible = false;
+    UiControlDescription advice = wrappedLabel(flowAdviceIdentifier, "");
+    advice.visible = false;
     UiControlDescription links = {
         kind: UiControlKind.collection,
         identifier: flowLinksIdentifier,
@@ -2792,7 +2793,7 @@ private UiControlDescription flowPage()
         wrappedLabel(flowTitleIdentifier, "Choose a step or a line"),
         wrappedLabel(flowDetailsIdentifier, "Lines show what leads from one step to the next."),
         open, group, startup, flowRow("Pages", inlineSelect(flowPagesIdentifier,
-            "Parts of this screen that are shown one at a time")), flowEditor(), links,
+            "Parts of this screen that are shown one at a time")), flowEditor(), advice, links,
     ], 380);
     return page(flowPageIdentifier, "Flow Editor", [stepColumn, center, details]);
 }

@@ -12,7 +12,7 @@ import bluelava.designer.projects : callbackFunction, startupInstance;
 import bluelava.designer.script_flow;
 import bluelava.designer.script_languages;
 import bluelava.designer.script_tree : ScriptTree, parseScript;
-import std.algorithm.iteration : map, sum;
+import std.algorithm.iteration : filter, map, sum;
 import std.algorithm.searching : any, canFind, endsWith, startsWith;
 import std.algorithm.sorting : sort;
 import std.array : array, join, replace, split;
@@ -59,6 +59,8 @@ struct FlowNode
     /// The buttons that the player finds here, by their identifiers, and their texts.
     const(string)[] buttons;
     const(string)[] buttonLabels;
+    /// The files that may be the source of a script when nothing says which one it is.
+    const(string)[] candidates;
     double x = 0;
     double y = 0;
 }
@@ -94,6 +96,8 @@ struct FlowLink
 }
 
 enum startupLink = "startup";
+/// The note of a link to a screen that the manifest opens when the game starts.
+enum startupNote = "Shown from the start";
 
 struct FlowGraph
 {
@@ -155,7 +159,9 @@ FlowGraph updateFlow(const FlowGraph before, FlowGraph now)
     {
         auto from = before.nodes[link.from].id in places;
         auto to = before.nodes[link.to].id in places;
-        bool read = link.source == FlowLinkSource.script || link.script.length != 0;
+        // A cutscene that a script opens the game with leads on like the script does.
+        bool read = link.source == FlowLinkSource.script || link.script.length != 0 ||
+            before.nodes[link.from].kind == FlowNodeKind.cutscene;
         string call = callOf(link.control, link.script, link.handler);
         if (!read || from is null || to is null || (before.calls.canFind(call) && !now.calls.canFind(call)) ||
             (before.nodes[link.from].buttons.canFind(link.control) && !now.nodes[*from].buttons.canFind(link.control)))
@@ -167,6 +173,10 @@ FlowGraph updateFlow(const FlowGraph before, FlowGraph now)
         kept.to = *to;
         now.links ~= kept;
     }
+    bool opening = now.links.any!(link => now.nodes[link.from].kind == FlowNodeKind.start &&
+        now.nodes[link.to].kind == FlowNodeKind.cutscene);
+    now.links = now.links.filter!(link => !opening || now.nodes[link.from].kind != FlowNodeKind.start ||
+        now.nodes[link.to].kind != FlowNodeKind.session).array;
     // A state that only a changed button led to is gone.
     auto linked = new bool[now.nodes.length];
     foreach (ref link; now.links)
@@ -1206,7 +1216,7 @@ private struct FlowReader
             {
                 screens[place].source.visible = true;
                 FlowLink made = FlowLink(session(startState), front(place), null, FlowLinkSource.json,
-                    relative(buildPath(sourceRoot, "manifest.json")), 0, null, null, "Shown from the start");
+                    relative(buildPath(sourceRoot, "manifest.json")), 0, null, null, startupNote);
                 if (text(instance, "instanceIdentifier", null) == startupInstance)
                 {
                     made.kind = startupLink;
@@ -1658,9 +1668,11 @@ private struct FlowReader
             }
             string reason;
             string shown;
-            findSources(descriptor, identifier, script, shown, reason);
+            string[] candidates;
+            findSources(descriptor, identifier, script, shown, reason, candidates);
             string detail = reason.length != 0 ? reason : used ? "Script" : "Script, not in manifest.json";
             size_t place = add(FlowNode("script/" ~ identifier, FlowNodeKind.script, identifier, detail, shown, 1));
+            graph.nodes[place].candidates = candidates;
             // Handlers that a control names count even when the descriptor forgot them.
             foreach (ref screen; sources)
             {
@@ -1810,7 +1822,7 @@ private struct FlowReader
 
     /// Finds the files that a script was written in: the file itself, or what a compiled script was built from.
     private void findSources(JSONValue descriptor, string identifier, ref FlowScriptSource script, out string shown,
-        out string reason)
+        out string reason, out string[] candidates)
     {
         string resource = text(descriptor, "source", text(descriptor, "resource", null));
         resource = resource.startsWith("game://") ? resource["game://".length .. $] : resource;
@@ -1841,6 +1853,7 @@ private struct FlowReader
         if (paths.length == 0)
         {
             paths = namedLike(stem, script.handlers);
+            candidates = paths.length > 1 ? paths.map!(path => relative(path)).array : null;
         }
         if (paths.length == 0)
         {

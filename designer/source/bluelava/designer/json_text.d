@@ -66,7 +66,7 @@ struct JsonLayout
         try
         {
             size_t at = 0;
-            layout.scan(text, at, 0);
+            cast(void) layout.scan(text, at, 0);
         }
         catch (Exception)
         {
@@ -75,20 +75,26 @@ struct JsonLayout
         return layout;
     }
 
-    private void scan(string text, ref size_t at, size_t depth)
+    /// Records the value at `at` and returns it as `compactJson` writes it.
+    private string scan(string text, ref size_t at, size_t depth)
     {
         import std.json : JSONOptions, parseJSON;
 
         skipSpace(text, at);
         if (at >= text.length)
         {
-            return;
+            return null;
         }
         char opening = text[at];
+        size_t start = at;
+        string compact()
+        {
+            return compactJson(parseJSON(text[start .. at], JSONOptions.preserveObjectOrder));
+        }
         if (opening == '"')
         {
             skipString(text, at);
-            return;
+            return compact();
         }
         if (opening != '{' && opening != '[')
         {
@@ -97,10 +103,11 @@ struct JsonLayout
             {
                 ++at;
             }
-            return;
+            return compact();
         }
-        size_t start = at++;
+        ++at;
         char closing = opening == '{' ? '}' : ']';
+        string made = text[start .. at];
         for (;;)
         {
             skipSpace(text, at);
@@ -118,9 +125,12 @@ struct JsonLayout
                 ++at;
                 continue;
             }
+            made ~= made.length == 1 ? "" : ",";
             if (opening == '{')
             {
+                size_t name = at;
                 skipString(text, at);
+                made ~= compactJson(parseJSON(text[name .. at])) ~ ":";
                 skipSpace(text, at);
                 if (at >= text.length || text[at] != ':')
                 {
@@ -128,14 +138,15 @@ struct JsonLayout
                 }
                 ++at;
             }
-            scan(text, at, depth + 1);
+            made ~= scan(text, at, depth + 1);
         }
-        string span = text[start .. at];
-        string key = keyOf(depth, compactJson(parseJSON(span, JSONOptions.preserveObjectOrder)));
+        made ~= closing;
+        string key = keyOf(depth, made);
         if ((key in spans) is null)
         {
-            spans[key] = span;
+            spans[key] = text[start .. at];
         }
+        return made;
     }
 
     private static void skipSpace(string text, ref size_t at)

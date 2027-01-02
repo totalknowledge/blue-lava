@@ -11128,6 +11128,21 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         refreshInterfaces();
         showInterface(0);
         size_t totalUpdated = startupUpdated + navUpdated;
+        enum uiFolder = "ui/";
+        auto notes = FlowNotes.load(sourceRoot);
+        if (notes.renameScreen(oldRelative[uiFolder.length .. $ - ".json".length],
+            relativeInterfacePath(uiDocument.path)[uiFolder.length .. $ - ".json".length]))
+        {
+            try
+            {
+                write(FlowNotes.file(sourceRoot), notes.text());
+            }
+            catch (Exception failure)
+            {
+                refError = failure.msg;
+                refsOk = false;
+            }
+        }
         string message = "Renamed " ~ oldRelative ~ " to " ~ relativeInterfacePath(uiDocument.path);
         if (totalUpdated != 0)
         {
