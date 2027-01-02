@@ -7469,8 +7469,19 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             cast(void) openScriptAt(inputConnectScripts[script - 2].relative, 0);
             return;
         }
+        if (unsavedScript(null)) return;
         showScriptPage();
         beginNewScript();
+    }
+
+    // Links from other editors and Go to Definition retain their save-first
+    // behavior. Direct selection in the script list can switch between buffers.
+    private bool unsavedScript(string relative)
+    {
+        if (!scriptDirty || openScript.relative.replace("\\", "/") == relative)
+            return false;
+        showStatus("Save " ~ openScript.relative ~ " on the Script page first. It has unsaved changes.");
+        return true;
     }
 
     /// Shows a module's page and its button as chosen.
@@ -7540,6 +7551,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private bool openScriptAt(string relative, size_t line)
     {
         relative = relative.replace("\\", "/");
+        if (unsavedScript(relative)) return false;
         ulong found;
         foreach (pass; 0 .. 2)
         {
@@ -7561,7 +7573,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             showStatus("Missing script: " ~ relative);
             return false;
         }
-        if (!hasOpenScript || openScript.path != scriptsById[found].path || !scriptDirty)
+        if (!scriptDirty)
         {
             openListedScript(found);
         }
