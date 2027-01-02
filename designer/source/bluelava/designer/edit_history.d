@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Bryan Patrick Coleman
 
-/// Undo and redo for the Designer's editors. Every edit the Designer makes is a write of whole
-/// project files, so a history entry keeps the text of each file it changed from just before and
-/// just after the edit. Undoing writes the earlier text back byte for byte, which keeps each
-/// file's member order and formatting exactly as it was.
+/// Undo and redo for the Designer's editors. Entries store complete file revisions
+/// or, for room strokes, reversible line patches. Both restore formatting byte for byte.
 module bluelava.designer.edit_history;
 
 import std.file : exists, isFile, readText, remove, write;
@@ -16,56 +14,62 @@ struct FileState
     bool exists;
     string text;
 
-    // Room prefabs have one entity per line. Keep separate edits for distant
-    // changes so erasing two walls does not retain the entire room between them.
-    struct Splice
+    // For room strokes keep only changed entity lines and runs copied from
+    // the opposite revision. Strings in the patch must not pin the entire file.
+    private struct Run
     {
-        size_t offset, removed;
+        size_t start, count;
         string inserted;
     }
-    Splice[] changes;
-    ulong expected;
+    private Run[] runs;
+    private size_t expectedHash;
+    private bool patched;
 
-    private static ulong fingerprint(string value)
+    private void compact(string source)
     {
-        ulong hash = 14695981039346656037UL;
-        foreach (char c; value) hash = (hash ^ c) * 1099511628211UL;
-        return hash;
-    }
-
-    static FileState delta(string path, string from, string to)
-    {
-        import std.string : lineSplitter;
-        import std.typecons : Yes;
-        FileState result = FileState(path,true);
-        result.expected = fingerprint(from);
-        size_t[string] locations;
-        size_t offset;
-        foreach (line; from.lineSplitter!(Yes.keepTerminator))
+        import std.array : split;
+        auto original = source.split("
+");
+        auto target = text.split("
+");
+        // Repeated JSON punctuation and properties must stay in the same run
+        // as their entity. Only look up a new source position after a mismatch.
+        size_t prefix;
+        while (prefix < original.length && prefix < target.length && original[prefix] == target[prefix])
+            ++prefix;
+        size_t suffix;
+        while (suffix < original.length - prefix && suffix < target.length - prefix &&
+            original[$ - suffix - 1] == target[$ - suffix - 1])
+            ++suffix;
+        if (prefix)
+            runs ~= Run(0, prefix);
+        size_t[string] indices;
+        foreach (i; prefix .. original.length - suffix)
+            indices[original[i]] = i;
+        size_t next = prefix;
+        foreach (line; target[prefix .. $ - suffix])
         {
-            locations[line] = offset;
-            offset += line.length;
-        }
-        size_t oldStart, newStart;
-        void appendChange(size_t oldEnd, size_t newEnd)
-        {
-            if (oldStart != oldEnd || newStart != newEnd)
-                result.changes ~= Splice(oldStart,oldEnd-oldStart,to[newStart..newEnd].idup);
-        }
-        offset = 0;
-        foreach (line; to.lineSplitter!(Yes.keepTerminator))
-        {
-            auto match = line in locations;
-            if (match && *match >= oldStart)
+            if (next >= original.length - suffix || original[next] != line)
             {
-                appendChange(*match,offset);
-                oldStart = *match + line.length;
-                newStart = offset + line.length;
+                auto found = line in indices;
+                if (!found)
+                {
+                    runs ~= Run(0, 0, line.idup);
+                    continue;
+                }
+                next = *found;
             }
-            offset += line.length;
+            if (runs.length && runs[$-1].count && runs[$-1].start + runs[$-1].count == next)
+                runs[$-1].count++;
+            else
+                runs ~= Run(next, 1);
+            ++next;
         }
-        appendChange(from.length,to.length);
-        return result;
+        if (suffix)
+            runs ~= Run(original.length - suffix, suffix);
+        expectedHash = hashOf(source);
+        patched = true;
+        text = null;
     }
 
     /// The file at `path` as it is now.
@@ -93,29 +97,28 @@ struct FileState
     {
         try
         {
-            if (changes.length)
+            if (exists)
             {
-                auto current = readText(path);
-                if (fingerprint(current) != expected)
+                if (patched)
                 {
-                    error = "File changed outside the editor: " ~ path;
-                    return false;
+                    import std.array : split, join;
+                    auto source = readText(path);
+                    if (hashOf(source) != expectedHash)
+                    {
+                        error = "File changed outside the editor: " ~ path;
+                        return false;
+                    }
+                    auto lines = source.split("\n");
+                    string[] restored;
+                    foreach (run; runs)
+                        if (run.count)
+                            restored ~= lines[run.start .. run.start + run.count];
+                        else
+                            restored ~= run.inserted;
+                    write(path, restored.join("\n"));
                 }
-                import std.array : appender;
-                auto output = appender!string;
-                size_t start;
-                foreach (change; changes)
-                {
-                    output.put(current[start..change.offset]);
-                    output.put(change.inserted);
-                    start = change.offset + change.removed;
-                }
-                output.put(current[start..$]);
-                write(path,output.data);
-            }
-            else if (exists)
-            {
-                write(path, text);
+                else
+                    write(path, text);
             }
             else if (.exists(path))
             {
@@ -166,10 +169,41 @@ final class EditHistory
 
     private EditEntry[] undoStack;
     private EditEntry[] redoStack;
+    private bool[string] assetPaths;
+
+    /// A different editor may have moved a resource since this snapshot was made.
+    /// Retain the history so it is usable again after the move is undone.
+    void protectAssetPath(string path)
+    {
+        import std.path : buildNormalizedPath;
+        assetPaths[buildNormalizedPath(path)] = true;
+    }
+
+    private bool matchesAssets(const FileState[] expected, out string error)
+    {
+        import std.path : buildNormalizedPath;
+        if (!assetPaths.length) return true;
+        foreach (state; expected)
+        {
+            if (buildNormalizedPath(state.path) !in assetPaths) continue;
+            auto now = FileState.capture(state.path);
+            if (now.exists != state.exists || now.text != state.text)
+            {
+                error = "Asset references changed. Check the Assets page before restoring " ~ state.path;
+                return false;
+            }
+        }
+        return true;
+    }
 
     /// Records an edit called `label` from the files as they were before it. The files are read
     /// again now for their state after it. Files the edit left alone are not kept, and an edit that
     /// changed nothing is not recorded. A new edit clears what could be redone.
+    void recordStroke(string label, const FileState[] before)
+    {
+        record(label, before, true);
+    }
+
     bool record(string label, const FileState[] before, bool compact = false)
     {
         EditEntry entry;
@@ -179,14 +213,13 @@ final class EditHistory
             FileState now = FileState.capture(state.path);
             if (now.exists != state.exists || now.text != state.text)
             {
-                if (compact && state.exists && now.exists && state.path == before[0].path)
-                {
-                    entry.before ~= FileState.delta(state.path,now.text,state.text);
-                    entry.after ~= FileState.delta(state.path,state.text,now.text);
-                    continue;
-                }
-                entry.before ~= FileState(state.path,state.exists,state.text);
+                entry.before ~= FileState(state.path, state.exists, state.text);
                 entry.after ~= now;
+                if (compact && state.exists && now.exists)
+                {
+                    entry.before[$-1].compact(now.text);
+                    entry.after[$-1].compact(state.text);
+                }
             }
         }
         if (entry.before.length == 0)
@@ -234,7 +267,7 @@ final class EditHistory
             return false;
         }
         EditEntry entry = undoStack[$ - 1];
-        if (!apply(entry.before, error))
+        if (!matchesAssets(entry.after, error) || !apply(entry.before, error))
         {
             return false;
         }
@@ -253,7 +286,7 @@ final class EditHistory
             return false;
         }
         EditEntry entry = redoStack[$ - 1];
-        if (!apply(entry.after, error))
+        if (!matchesAssets(entry.before, error) || !apply(entry.after, error))
         {
             return false;
         }
@@ -280,4 +313,34 @@ final class EditHistory
         }
         return true;
     }
+}
+
+unittest
+{
+    import std.file : tempDir;
+    import std.path : buildPath;
+    import std.uuid : randomUUID;
+    import std.conv : to;
+    auto path = buildPath(tempDir, randomUUID().to!string);
+    string a = "header\r\nitem1\nitem2\nfooter\n";
+    string b = "header\r\nitem2\nitem3\nfooter\n";
+    write(path, a);
+    scope(exit) remove(path);
+    auto history = new EditHistory;
+    auto before = captureFiles([path]);
+    write(path, b);
+    history.recordStroke("paint", before);
+    string label, error;
+    assert(history.undo(label, error) && readText(path) == a);
+    assert(history.redo(label, error) && readText(path) == b);
+}
+
+unittest
+{
+    import std.array : replicate;
+    string repeated = "  {\n    \"type\": \"wall\"\n  },\n".replicate(500);
+    FileState revision;
+    revision.text = repeated ~ "new tile\n" ~ repeated;
+    revision.compact(repeated ~ "old tile\n" ~ repeated);
+    assert(revision.runs.length == 3 && revision.runs[1].inserted == "new tile");
 }

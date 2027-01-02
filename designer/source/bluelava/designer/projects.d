@@ -3,8 +3,9 @@
 
 module bluelava.designer.projects;
 
+import bluelava.designer.room;
+
 import bluelava.designer.tiles : TileMap;
-import bluelava.designer.room_brush;
 
 import bluelava.designer.modeling : PreviewAudio;
 import bluelava.designer.timeline : timelineId;
@@ -68,6 +69,7 @@ final class ProjectCatalog
     private string loadFailure;
     private string settingsFailure;
     private bool naturalScroll;
+    private bool autoOpenProject = true;
     private string toolDirectories;
     private uint windowWidth;
     private uint windowHeight;
@@ -102,6 +104,20 @@ final class ProjectCatalog
     string settingsWarning() const
     {
         return settingsFailure;
+    }
+
+    bool openProjectOnNewAdd() const
+    {
+        return autoOpenProject;
+    }
+
+    void setOpenProjectOnNewAdd(bool enabled)
+    {
+        if (autoOpenProject != enabled)
+        {
+            autoOpenProject = enabled;
+            saveSettings();
+        }
     }
 
     /// Traditional scrolling is the default. Natural scrolling follows the wheel or finger.
@@ -904,6 +920,7 @@ final class ProjectCatalog
                 openPath = normalizeUserPath(open.str, error);
             }
         }
+        autoOpenProject = jsonFlag(root, "openProjectOnNewAdd", true);
         if (auto scrolling = "naturalScrolling" in root)
         {
             if (scrolling.type == JSONType.true_)
@@ -1023,6 +1040,7 @@ final class ProjectCatalog
             {
                 root["openProject"] = JSONValue(openPath);
             }
+            root["openProjectOnNewAdd"] = JSONValue(autoOpenProject);
             root["naturalScrolling"] = JSONValue(naturalScroll);
             if (toolDirectories.length != 0)
             {
@@ -7564,150 +7582,175 @@ bool writeTileEntities(string path, string id, string name, string host, string 
     return writeOrderedPrefab(path, prefab, error);
 }
 
-
-/// Only brush-owned pieces on the selected scene host participate. Keep stable IDs on replace.
-bool writeRoomStroke(string path, string host, RoomBrush brush, out string error)
+/// Only brush-owned mounts are eligible for removal. Use the actual saved transform
+/// so moving a piece with the gizmo also moves its occupied cell.
+bool applyRoomStroke(string path, string host, RoomStroke stroke, out string error)
 {
-    import std.math : abs;
+    import std.math : sin, cos, PI;
     JSONValue prefab;
-    if (!readOrderedPrefab(path, prefab, error)) return false;
+    if (!readOrderedPrefab(path, prefab, error))
+        return false;
     auto list = member(prefab, "entities");
-    if (!list || list.type != JSONType.array)
+    if (list is null || list.type != JSONType.array)
     {
-        error = "Choose a prefab with a 3D scene.";
+        error = "Missing prefab entities.";
         return false;
     }
-    struct Piece
-    {
-        size_t index;
-        RoomPoint center;
-        RoomPoint bounds;
-        bool removed;
-    }
-    Piece[] pieces;
+    JSONValue[] entities = list.array.dup;
+    Point[size_t] positions, sizes;
     bool[string] used;
-    auto entities = list.array.dup;
-    foreach (index, entity; entities)
+    foreach (i, entity; entities)
     {
         string id = jsonText(entity, "localId", "");
         used[id] = true;
-        auto tags = member(entity,"tags");
-        if (!tags || tags.type != JSONType.array ||
-            !tags.array.canFind!(t => t.type == JSONType.string && t.str == "room-kit")) continue;
-        string owner;
-        foreach (link; jsonObjects(entity, "relationships"))
-            if (jsonText(link,"name","") == sceneHostRelationshipName)
-                owner = jsonText(link,"targetLocalId","");
-        if (owner != host) continue;
-        Piece piece;
-        piece.index = index;
-        int swapAxis = -1;
-        bool mounted, box, pose;
-        foreach (component; jsonObjects(entity,"components"))
-        {
-            auto type = jsonText(component,"typeIdentifier","");
-            auto props = member(component,"properties");
-            if (!props) continue;
-            if (type == sceneMountComponentType) mounted = true;
-            if (type == physicsColliderComponentType)
+        auto tags = member(entity, "tags");
+        if (!tags || tags.type != JSONType.array || !tags.array.canFind(JSONValue("room-kit")))
+            continue;
+        auto components = member(entity, "components");
+        if (!components || components.type != JSONType.array)
+            continue;
+        auto relationships = member(entity, "relationships");
+        if (!relationships || relationships.type != JSONType.array)
+            continue;
+        bool hosted;
+        foreach (relationship; relationships.array)
+            hosted |= jsonText(relationship, "name", "") == sceneHostRelationshipName &&
+                jsonText(relationship, "targetLocalId", "") == host;
+        if (!hosted)
+            continue;
+        Point dimensions = [1,1,1];
+        foreach (component; components.array)
+            if (jsonText(component, "typeIdentifier", "") == physicsColliderComponentType)
+                if (auto properties = member(component, "properties"))
+                    foreach (axis, key; ["halfX","halfY","halfZ"])
+                        dimensions[axis] = 2 * numberValue(*properties, key, 0.5);
+        foreach (component; components.array)
+            if (jsonText(component, "typeIdentifier", "") == transformComponentType)
             {
-                box = true;
-                foreach (i,key; ["halfX","halfY","halfZ"])
-                    piece.bounds[i] = 2 * numberValue(*props,key,0.5);
-            }
-            if (type == transformComponentType)
-            {
-                pose = true;
-                foreach (i,key; translationKeys)
+                Point p = 0;
+                double[4] rotation = [0, 0, 0, 1];
+                if (auto properties = member(component, "properties"))
                 {
-                    piece.center[i] = numberValue(*props,key,0);
-                    double q = numberValue(*props,rotationKeys[i],0);
-                    if (abs(q*q - 0.5) < 1e-6) swapAxis = cast(int)i;
+                    foreach (axis, key; translationKeys)
+                        p[axis] = numberValue(*properties, key, 0);
+                    foreach (axis, key; rotationKeys)
+                        rotation[axis] = numberValue(*properties, key, rotation[axis]);
                 }
+                positions[i] = p;
+                sizes[i] = rotatedRoomSize(dimensions, rotation);
             }
-        }
-        if (!mounted || !pose || !box) continue;
-        if (swapAxis >= 0)
-        {
-            import std.algorithm : swap;
-            swap(piece.bounds[(swapAxis+1)%3], piece.bounds[(swapAxis+2)%3]);
-        }
-        pieces ~= piece;
     }
 
-    bool[size_t] deleted;
+    double angle = stroke.turns * PI / 4;
+    double[4] rotation = [0,0,0,cos(angle)];
+    rotation[stroke.normal] = sin(angle);
+    bool[size_t] touched;
     size_t serial;
-    bool changed;
-    foreach (point; brush.stroke)
+    foreach (point; stroke.points)
     {
-        size_t target = size_t.max;
-        foreach (ref piece; pieces)
+        size_t hit = size_t.max;
+        double nearest = double.infinity;
+        foreach (i, p; positions)
         {
-            if (piece.removed || !brush.occupies(point,piece.center,piece.bounds)) continue;
-            target = piece.index;
-            if (brush.action == RoomAction.erase)
-            {
-                deleted[target] = true;
-                piece.removed = changed = true;
+            if (!stroke.occupied(point, p, sizes[i]))
                 continue;
-            }
-            if (brush.action == RoomAction.replace) piece.bounds = brush.extent;
-            break;
-        }
-        if (brush.action == RoomAction.erase ||
-            (brush.action == RoomAction.paint) != (target == size_t.max)) continue;
-        auto q = brush.rotation;
-        if (target != size_t.max)
-        {
-            // Modify only brush-owned fields. Preserve scripts, links, IDs, names
-            // and unrelated settings on pieces customized in the inspector.
-            foreach (component; jsonObjects(entities[target],"components"))
+            double distance = 0;
+            foreach (axis, v; point)
+                distance += (v - p[axis]) * (v - p[axis]);
+            if (distance < nearest || (distance == nearest && i < hit))
             {
-                auto props = member(component,"properties");
-                if (!props || props.type != JSONType.object) continue;
-                string type = jsonText(component,"typeIdentifier","");
-                if (type == sceneMountComponentType)
-                    setMember(*props,"scene",JSONValue("content://" ~ brush.resource));
-                else if (type == physicsColliderComponentType)
-                {
-                    foreach (i,key; ["halfX","halfY","halfZ"])
-                        setNumber(*props,key,brush.size[i]/2,0.5);
-                }
-                else if (type == transformComponentType || type == physicsBodyComponentType)
-                {
-                    foreach (i,key; rotationKeys)
-                        setNumber(*props,key,q[i],i == 3 ? 1 : 0);
-                }
+                nearest = distance;
+                hit = i;
             }
-            changed = true;
+        }
+        bool empty = hit == size_t.max;
+        if (empty != (stroke.mode == RoomMode.paint) || hit in touched)
+            continue;
+        // Replacement keeps the original pivot. Test the new footprint there,
+        // not at the pointer, and leave neighboring pieces undisturbed.
+        if (!stroke.snap && stroke.mode == RoomMode.replace)
+        {
+            bool blocked;
+            foreach (i, other; positions)
+                if (i != hit && stroke.occupied(positions[hit], other, sizes[i]))
+                {
+                    blocked = true;
+                    break;
+                }
+            if (blocked)
+                continue;
+        }
+        if (stroke.mode == RoomMode.erase)
+        {
+            touched[hit] = true;
             continue;
         }
         string id;
-        do id = "room-kit-" ~ (++serial).to!string; while (id in used);
-        used[id] = true;
-        pieces ~= Piece(entities.length, point, brush.extent);
+        if (hit == size_t.max)
+        {
+            do id = "room-kit-" ~ (++serial).to!string;
+            while (id in used);
+            hit = entities.length;
+            entities.length++;
+            positions[hit] = point;
+        }
+        else
+        {
+            id = jsonText(entities[hit], "localId", "");
+            point = positions[hit];
+        }
+        touched[hit] = true;
         ColliderComponent box;
         box.shape = PhysicsShape.box;
-        box.halfX = brush.size[0]/2;
-        box.halfY = brush.size[1]/2;
-        box.halfZ = brush.size[2]/2;
-        auto entity = newEntity(baseName(brush.resource), [
-            newComponent(sceneMountComponentType, "scene", "content://" ~ brush.resource),
-            newRigidBody(PhysicsMotion.staticBody, point, q), newCollider(box)], point, host);
-        auto transform = member(entity,"components").array[$-1];
-        auto props = member(transform,"properties");
-        foreach (i,key; rotationKeys) setNumber(*props,key,q[i],i == 3 ? 1 : 0);
-        setMember(entity,"localId",JSONValue(id));
-        // Prefab tags survive the source parser, cooked storage and runtime instantiation.
-        setMember(entity,"tags",JSONValue(["room-kit",
-            "plane-normal-" ~ ["x","y","z"][brush.normal]]));
-        entities ~= entity;
-        changed = true;
+        sizes[hit] = stroke.extent();
+        box.halfX = stroke.size[0] / 2;
+        box.halfY = stroke.size[1] / 2;
+        box.halfZ = stroke.size[2] / 2;
+        auto entity = newEntity(baseName(stroke.scene), [
+            newComponent(sceneMountComponentType, "scene", stroke.scene),
+            newRigidBody(PhysicsMotion.staticBody, point, rotation), newCollider(box)], point, host);
+        auto transform = &member(entity, "components").array[$-1];
+        foreach (axis, key; rotationKeys)
+            setNumber(*member(*transform, "properties"), key, rotation[axis], axis == 3 ? 1 : 0);
+        setMember(entity, "localId", JSONValue(id));
+        setMember(entity, "tags", JSONValue(["room-kit"]));
+        if (empty)
+            entities[hit] = entity;
+        else
+        {
+            // Keep scripts, extra components, tags and relationships attached
+            // to this local ID. Only the kit components belong to the brush.
+            auto original = entities[hit];
+            auto components = member(original, "components").array.dup;
+            foreach (replacement; member(entity, "components").array)
+            {
+                string type = jsonText(replacement, "typeIdentifier", "");
+                size_t index;
+                while (index < components.length && jsonText(components[index], "typeIdentifier", "") != type)
+                    ++index;
+                if (index == components.length)
+                    components ~= replacement;
+                else
+                    components[index] = replacement;
+            }
+            setMember(original, "components", JSONValue(components));
+            setMember(original, "name", JSONValue(baseName(stroke.scene)));
+            entities[hit] = original;
+        }
     }
-    if (!changed) return true;
-    JSONValue[] kept;
-    foreach (i,entity; entities)
-        if (i !in deleted) kept ~= entity;
-    setMember(prefab,"entities",JSONValue(kept));
-    return writeOrderedPrefab(path,prefab,error);
+    if (!touched.length)
+    {
+        error = "No room pieces changed.";
+        return false;
+    }
+    if (stroke.mode == RoomMode.erase)
+    {
+        JSONValue[] kept;
+        foreach (i, entity; entities)
+            if (i !in touched)
+                kept ~= entity;
+        entities = kept;
+    }
+    setMember(prefab, "entities", JSONValue(entities));
+    return writeOrderedPrefab(path, prefab, error);
 }

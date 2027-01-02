@@ -27,6 +27,7 @@ import bluelava.modules.window.api : WindowRequest, windowCapability;
 import bluelava.core.scripting : ScriptApiSurface, ScriptBindingProvider, ScriptBindings, ScriptCall,
     ScriptFunction, ScriptSignature, ScriptingConfig, scriptCallTrampoline, scriptingApiSettingPrefix;
 import bluelava.modules.window.sulfur_provider : sulfurWindowModuleIdentifier;
+import bluelava.application.host : restoreStartupSaves;
 import bluelava.player.options;
 import bluelava.player.headless_providers : registerHeadlessProviders;
 import bluelava.player.providers : registerLinkedProviders;
@@ -3142,6 +3143,7 @@ unittest
     assert(adoptGameDatabase(ctx2, game, err), err);
     assert(activatePersistenceStores(ctx2, run2, err), err);
     assert(applyGame(ctx2, run2, game, err), err);
+    assert(restoreStartupSaves(ctx2, run2, game.manifest, err), err);
 
     Domain worldDom;
     assert(ctx2.domains().lookup("world", worldDom));

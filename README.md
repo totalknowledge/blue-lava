@@ -60,32 +60,20 @@ Extract the complete suite into a writable folder. In Bash or Git Bash, run this
 
 In the Domain Modeler, select a component and change a value in the Property Inspector. Press **Ctrl+Z** to undo or **Ctrl+Y** to redo. Position, rotation and scale fields shorten a long number with an ellipsis. Click the field to edit the complete number, which also appears at the top of the inspector. Move the 2D–3D slider to change the view, or open the UI Designer to rearrange controls on the canvas.
 
+To paint a modular room, select a prefab containing a scene instance in a 3D domain. Click **Room** or press **B** over the viewport. Click a thumbnail to select a piece. Press **B** again or click the palette text to cycle through local and linked project models. The construction plane starts perpendicular to the scene host's up axis (Y by default). Drag to paint. Each drag is one undo step. **M** cycles through paint, replace and erase. Replace and erase affect only room pieces attached to that scene host. **Esc** cancels a stroke and closes the brush.
+
+- **P** cycles construction planes. **[** and **]** move the plane one step. **R** turns the piece 90 degrees around the plane normal.
+- **G** toggles snapping. **-** and **+** halve or double the grid cell size or freehand stroke spacing. With snapping off, the first point stays under the cursor and the brush skips overlapping boxes. Replacements keep the original center and skip pieces that would overlap a neighbor.
+- With the grid off in Paint mode, press **E** to toggle edge alignment. Start anywhere and drag along a plane axis. The first half-width crossed locks the direction for the stroke. The rotated piece dimensions set the spacing. Release and start another stroke to turn a corner.
+- Center each mesh at its local origin. Preserve that pivot and the outer dimensions when updating a shared model. Use the scene host's axes and units for placement. Each piece gets a static box collider, one unit on each side by default.
+- For a mesh at `project/game/scene/kit/wall.glb`, use `wall.glb.png` beside it for a thumbnail. Without a PNG, the palette shows its footprint on the active plane. To set full local X, Y and Z dimensions for preview, overlap tests and collision, put `{"kit/wall.glb":[1,3,0.2]}` in `project/room-kit.json`. Reopen the brush to reload dimensions. Existing pieces keep their saved colliders until replaced.
+
 To animate a scene, select an entity with a gameplay transform and choose **Timeline** in the Property Inspector. Use a prefab placed once in its domain. The timeline identifies each entity by prefab and local ID, so changing its display name does not break a track. Tracks show the display name, followed by the local ID when two entities share a name, with the stable ID below. Physics bodies keep control of their own transforms.
 
 1. Choose **Position → X** from the property buttons. Enter a time in milliseconds and a value, then click **Set key**. The button names the time it will use and changes to **Replace key** when that time already has one. Try values 0, 6 and 8 at 0, 500 and 1000 ms. The interpolation button cycles through linear, step and smooth for the interval after the key.
 2. Select another property or entity to add a track. **Next track** visits existing tracks. Use the key arrows to select a key, enter a new time and click **Move to ms**, or choose **Delete key**. **Undo** reverses the last edit.
 3. To synchronize a sound, cycle through files from the project's `audio/` folder, enter 500 in the time field and set the sound duration in milliseconds. Click **Add sound**. To remove it, choose the same file and time and click **Remove sound**.
 4. Drag the playhead to inspect poses. **Play** runs the tracks with sound. **Reset** restores the authored pose. Edits save to `cutscene/designer.timeline.json` without rewriting the prefab. Choose **Use at startup** to play this timeline when a new game starts. Designer keeps an existing, different startup cutscene intact.
-
-### Paint modular rooms
-
-In the Domain Modeler's 3D view, select a prefab with a visible 3D scene. Choose **Add → Room brush**, select a project mesh and enter its X, Y and Z box dimensions in scene units. Click **Add** and drag in the viewport. The wire box previews the static collider and its thick line shows the mesh's local +X direction. Each drag is one undo step.
-
-| Key | Action |
-| --- | --- |
-| P / X / E | Paint empty space, replace a piece at its existing center, or erase |
-| R | Turn 90 degrees around the construction plane normal |
-| G | Toggle between grid cells and free strokes on the plane |
-| T | Cycle the plane normal through X, Y and Z |
-| Page Up / Page Down | Move the plane one grid step |
-| [ / ] | Halve or double free stroke spacing |
-| Esc | Cancel the current stroke and leave the brush |
-
-The brush starts on the scene's up axis (Y by default) and keeps the grid step active when you chose the mesh. Free strokes start with the box width along the first plane axis as spacing. They skip overlapping boxes. Replace and erase affect only brush pieces in the same scene. **Ctrl+Z** and **Ctrl+Y** undo and redo a stroke.
-
-Author each mesh with its origin at the center of its reference box. Dimensions control the thumbnail, collision and overlap checks without scaling the model. For `scene/kit/wall.glb`, optionally put `{"size":[1,2,0.25]}` in `.bluelava/room-kit/kit/wall.glb.json` under the game source directory and supply a thumbnail at `.bluelava/room-kit/kit/wall.glb.svg` (up to 64 KiB). Without metadata, the palette shows a unit box. Keep the mesh origin and mating edges fixed when updating a shared model. Existing instances keep their transforms and collision sizes.
-
-### Import models
 
 To import an external model, choose **Add → Mesh / 3D Asset → Model file…** in the Domain Modeler, pick a file, and click **Add**. Expand the hierarchy, meshes, animation clips and dependencies before choosing **Apply import**. Designer uses files already in the project’s `scene/` folder in place.
 
@@ -517,6 +505,12 @@ The [Blue Lava skill](skill/blue-lava/SKILL.md) teaches a coding agent the engin
 ## Platform support
 
 Linux binaries require glibc 2.43. Windowed applications use Wayland on Linux and Win32 on Windows, with Vulkan on both. WebTransport, remote Server Admin sessions and script sandbox workers are available on Linux only in this release.
+
+### Find and reorganize resources
+
+In **Assets**, enter a filename, project-relative path or ID such as `@asset:icons/play.png` and choose **Find references**. Leave the search empty to list resources. If several files match, use a full path. The report lists matching JSON fields and flags possible uses in scripts and other text for manual review.
+
+To move or rename a file, enter its full destination, for example `asset/buttons/start.png`. Choose **Preview move**, review the report, then **Apply**. The destination folder must already exist within the same category (`asset`, `audio`, `font` or `scene`). **Preview delete** blocks files with known structured references. Definition and script files are searchable only. Dynamic references and non-JSON formats need manual review. Use **Undo** or **Redo** on the Assets page to restore the file and affected documents together.
 
 ## Build from source
 

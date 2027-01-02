@@ -9,11 +9,13 @@ import bluelava.core.domain : Domain, DomainConfig, DomainLifecycleState, Domain
     DomainStepMode, validateDomainConfig;
 import bluelava.core.entity_model : Entity, EntityConfig, EntityLifecycleState,
     EntityReference, EntityStatus, PersistentEntityId;
+import bluelava.core.persistence_migration : convertNumber;
 import bluelava.core.persistence_model;
 import bluelava.core.persistence_participant;
 import bluelava.core.persistence_storage : persistenceEntryCompositeKey;
 import bluelava.core.resource : ResourceId, ResourceProvider;
 import bluelava.core.system : SystemDescriptor, SystemStatus;
+import bluelava.core.type_registry : TypeRegistry;
 import bluelava.core.types : PropertyDescriptor, PropertyMapEntry, PropertyPersistence,
     PropertyReferenceKind, PropertyValue, PropertyValueKind, TypeDescriptor,
     TypeRegistrationStatus;
@@ -208,6 +210,11 @@ final class CoreDomainPersistenceParticipant : PersistenceParticipant
             {
                 error = "Invalid persisted DomainConfig for domain '" ~ cfg.identifier ~ "'";
                 return PersistenceStatus.validationFailed;
+            }
+            if (!context.stageDomain(cfg.identifier))
+            {
+                error = "Domain '" ~ cfg.identifier ~ "' is saved twice";
+                return PersistenceStatus.corruptedData;
             }
         }
         error = null;
@@ -448,6 +455,7 @@ final class CoreEntityPersistenceParticipant : PersistenceParticipant
                     PropertyMapEntry("name", propString(entity.name())),
                     PropertyMapEntry("description", propString(entity.description())),
                     PropertyMapEntry("definitionId", propString(entity.definitionId())),
+                    PropertyMapEntry("localId", propString(entity.localId())),
                     PropertyMapEntry("active", propBool(entity.state() == EntityLifecycleState.active)),
                     PropertyMapEntry("tags", encodeStringArray(entity.tags())),
                     PropertyMapEntry("scripts", encodeStringArray(entity.scripts())),
@@ -498,6 +506,17 @@ final class CoreEntityPersistenceParticipant : PersistenceParticipant
                 error = "Persisted entity record missing domain or entityId";
                 return PersistenceStatus.corruptedData;
             }
+            if (!context.knowsDomain(dom))
+            {
+                error = "Saved entity " ~ entityId.to!string ~ " belongs to domain '" ~ dom ~
+                    "', which is not in the save";
+                return PersistenceStatus.missingDependency;
+            }
+            if (!context.stageEntity(dom, entityId))
+            {
+                error = "Entity " ~ dom ~ ":" ~ entityId.to!string ~ " is saved twice";
+                return PersistenceStatus.corruptedData;
+            }
         }
         error = null;
         return PersistenceStatus.success;
@@ -543,6 +562,16 @@ final class CoreEntityPersistenceParticipant : PersistenceParticipant
             }
 
             Entity entity;
+            PropertyValue savedScripts;
+            cast(void) propMapGet(entry.payload, "scripts", savedScripts);
+            if (domain.entities().lookup(entityId, entity) &&
+                (entity.definitionId() != propMapString(entry.payload, "definitionId") ||
+                entity.scripts() != decodeStringArray(savedScripts)))
+            {
+                // Another entity got this identifier after the save. The saved one has other scripts, which
+                // an entity only gets when it is created.
+                cast(void) domain.entities().destroy(entityId);
+            }
             if (!domain.entities().lookup(entityId, entity))
             {
                 EntityConfig cfg;
@@ -584,6 +613,9 @@ final class CoreEntityPersistenceParticipant : PersistenceParticipant
                     }
                 }
             }
+
+            // Older saves do not have it.
+            entity.prefabLocalId = propMapString(entry.payload, "localId", entity.prefabLocalId);
 
             bool active = propMapBool(entry.payload, "active", true);
             if (active && entity.state() == EntityLifecycleState.inactive)
@@ -820,11 +852,30 @@ final class CoreComponentPersistenceParticipant : PersistenceParticipant
                 error = "Component type '" ~ typeId ~ "' is not registered";
                 return PersistenceStatus.missingDependency;
             }
+            if (!context.knowsEntity(domName, entityId))
+            {
+                error = "Entity " ~ domName ~ ":" ~ entityId.to!string ~ " of the saved component '" ~
+                    typeId ~ "' is not in the save";
+                return PersistenceStatus.missingDependency;
+            }
+            PropertyValue custom;
+            if (propMapGet(entry.payload, "customPayload", custom) &&
+                !validateCustomPayload(desc, custom, error))
+            {
+                return PersistenceStatus.validationFailed;
+            }
             PropertyValue propsMap;
             if (propMapGet(entry.payload, "properties", propsMap) && propsMap.kind == PropertyValueKind.map)
             {
                 foreach (ref pe; propsMap.mapValue)
                 {
+                    foreach (ref prop; desc.properties)
+                    {
+                        if (prop.identifier == pe.key && !validateProperty(typeId, prop, pe.value, error))
+                        {
+                            return PersistenceStatus.validationFailed;
+                        }
+                    }
                     foreach (prop; desc.properties)
                     {
                         if (prop.identifier == pe.key &&
@@ -1026,6 +1077,102 @@ final class CoreComponentPersistenceParticipant : PersistenceParticipant
         capturedComponentsByScope.clear();
     }
 
+    /// Checks without a component what setting the property on one would refuse.
+    private static bool validateProperty(string type, const ref PropertyDescriptor property,
+        const PropertyValue value, out string error)
+    {
+        if (!property.writable || property.persistence == PropertyPersistence.runtimeOnly)
+        {
+            return true;
+        }
+        string name = "Saved property '" ~ type ~ "." ~ property.identifier ~ "'";
+        if (value.kind != property.valueKind)
+        {
+            error = name ~ " is " ~ value.kind.to!string ~ ", and the component needs " ~
+                property.valueKind.to!string;
+            return false;
+        }
+        double number = value.floatingValue;
+        if (value.kind == PropertyValueKind.signedInteger)
+        {
+            number = value.signedValue;
+        }
+        else if (value.kind == PropertyValueKind.unsignedInteger)
+        {
+            number = value.unsignedValue;
+        }
+        if ((property.hasMinimum && number < property.minimum) ||
+            (property.hasMaximum && number > property.maximum))
+        {
+            error = name ~ " is out of range";
+            return false;
+        }
+        return true;
+    }
+
+    /// Tries a custom deserializer on a component that no entity has.
+    private static bool validateCustomPayload(const ref TypeDescriptor type, const PropertyValue payload,
+        out string error)
+    {
+        if (type.deserialize is null)
+        {
+            error = "Component '" ~ type.identifier ~ "' has custom payload but no deserializer";
+            return false;
+        }
+        if (type.construct is null || type.destroy is null)
+        {
+            return true;
+        }
+        void* trial = type.construct();
+        if (trial is null)
+        {
+            return true;
+        }
+        scope (exit) type.destroy(trial);
+        if (!type.deserialize(trial, payload))
+        {
+            error = "Custom deserializer failed for component '" ~ type.identifier ~ "'";
+            return false;
+        }
+        return true;
+    }
+
+    /// Gives migrated numbers the kind that the component's property has now, where nothing is lost.
+    package void convertProperties(TypeRegistry types, ref PersistenceEntry[] entries)
+    {
+        foreach (ref entry; entries)
+        {
+            TypeDescriptor type;
+            PropertyValue saved;
+            if (entry.participantIdentifier != coreComponentsParticipantId || entry.deleted ||
+                !types.lookup(propMapString(entry.payload, "typeIdentifier"), type) ||
+                !propMapGet(entry.payload, "properties", saved) || saved.kind != PropertyValueKind.map)
+            {
+                continue;
+            }
+            PropertyMapEntry[] values;
+            foreach (ref value; saved.mapValue)
+            {
+                PropertyValueKind kind = value.value.kind;
+                foreach (ref property; type.properties)
+                {
+                    if (property.identifier == value.key)
+                    {
+                        kind = property.valueKind;
+                    }
+                }
+                values ~= PropertyMapEntry(value.key, convertNumber(value.value, kind));
+            }
+            PropertyMapEntry[] fields;
+            foreach (ref field; entry.payload.mapValue)
+            {
+                fields ~= PropertyMapEntry(field.key,
+                    field.key == "properties" ? propMap(values) : clonePropertyValue(field.value));
+            }
+            entry.payload = propMap(fields);
+        }
+    }
+
     private static bool parseComponentRecordKey(string key, out string domainName,
         out ulong entityId, out string typeId)
     {
@@ -1143,6 +1290,14 @@ final class CoreRelationshipPersistenceParticipant : PersistenceParticipant
                 error = "Malformed relationship record";
                 return PersistenceStatus.corruptedData;
             }
+            string domName = propMapString(entry.payload, "domain");
+            ulong entityId = propMapUint(entry.payload, "entityId", 0);
+            if (!context.knowsEntity(domName, entityId))
+            {
+                error = "Source entity " ~ domName ~ ":" ~ entityId.to!string ~
+                    " of saved relationships is not in the save";
+                return PersistenceStatus.missingDependency;
+            }
             PropertyValue rels;
             if (!propMapGet(entry.payload, "relationships", rels) || rels.kind != PropertyValueKind.array)
             {
@@ -1157,6 +1312,13 @@ final class CoreRelationshipPersistenceParticipant : PersistenceParticipant
                 {
                     error = "Malformed relationship entry";
                     return PersistenceStatus.corruptedData;
+                }
+                if (!context.knowsEntity(propMapString(item, "targetDomain"),
+                    propMapUint(item, "targetEntityId", 0)))
+                {
+                    error = "Relationship '" ~ propMapString(item, "name") ~ "' of entity " ~ domName ~ ":" ~
+                        entityId.to!string ~ " leads to an entity that is not in the save";
+                    return PersistenceStatus.missingDependency;
                 }
             }
         }

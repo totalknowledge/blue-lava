@@ -9,6 +9,8 @@ package(default_visibility = ["//visibility:public"])
 
 windows_runtime_dlls(name = "windows_runtime_dlls")
 
+exports_files(["source/bluelava/designer/room_test.d"], visibility = ["//player:__pkg__"])
+
 
 # The Designer runs the development CLI as a child process, so its runfiles carry the CLI and
 # everything the CLI packages into a bundle.
@@ -39,6 +41,7 @@ DESIGNER_LINKOPTS = elf_linkopts([
 d_library(
     name = "designer",
     srcs = [
+        "source/bluelava/designer/assets.d",
         "source/bluelava/designer/build_command.d",
         "source/bluelava/designer/build_process.d",
         "source/bluelava/designer/designer.d",
@@ -49,8 +52,8 @@ d_library(
         "source/bluelava/designer/interface_designer.d",
         "source/bluelava/designer/json_text.d",
         "source/bluelava/designer/modeling.d",
-        "source/bluelava/designer/room_brush.d",
         "source/bluelava/designer/particles.d",
+        "source/bluelava/designer/room.d",
         "source/bluelava/designer/tiles.d",
         "source/bluelava/designer/sprites.d",
         "source/bluelava/designer/timeline.d",
@@ -249,6 +252,7 @@ d_test(
         "source/bluelava/designer/designer_test.d",
         "source/bluelava/designer/flow_test.d",
         "source/bluelava/designer/script_assist_test.d",
+        "source/bluelava/designer/room_test.d",
     ],
     imports = ["source"],
     deps = [
@@ -265,6 +269,32 @@ d_test(
         "//tools:glslc",
         "//tools:spirv-val",
         "@sulfur//tools/dependencies/vulkan:shader_runtime",
+        "@sulfur_sdk//:sulfur_scene_runfiles",
+        "@sulfur_sdk//:sulfur_format_audio_runfiles",
+        "@sulfur_sdk//:sulfur_format_svg_runfiles",
+        "@wardrobe_sdk//:wardrobe_shared_runfiles",
+    ],
+    linkopts = elf_linkopts([
+        "-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib",
+        "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+wardrobe_sdk/lib",
+    ]),
+)
+
+d_test(
+    name = "assets_test",
+    srcs = ["source/bluelava/designer/assets_test.d"],
+    imports = ["source"],
+    deps = [
+        ":designer",
+        "//cooking:bluelava_cooking",
+        "//modules/physics:physics_api",
+        "//modules/ui:ui_api",
+        "@sulfur_sdk//:sulfur_format_svg",
+        "@sulfur_sdk//:sulfur_scene",
+    ],
+    data = [
+        ":windows_runtime_dlls",
+        "//resources:builtin",
         "@sulfur_sdk//:sulfur_scene_runfiles",
         "@sulfur_sdk//:sulfur_format_audio_runfiles",
         "@sulfur_sdk//:sulfur_format_svg_runfiles",

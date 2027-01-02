@@ -24,9 +24,10 @@ import bluelava.core.shader_model : ShaderBinding, ShaderDefinition, ShaderDrawB
     ShaderTextureBinding, validateShaderDefinition;
 import bluelava.core.module_descriptors : ModuleDependency,
     ModuleExecutionEnvironment, ModuleVersion;
-import bluelava.core.persistence_model : PersistenceAuthority, PersistenceManifestConfig,
+import bluelava.core.persistence_model : PersistenceAuthority, PersistenceContentDependencyPolicy,
+    PersistenceManifestConfig, PersistenceMigrationOperation, PersistenceMigrationOperationKind,
     PersistenceMissingPolicy, PersistenceOperationMode, PersistencePolicy,
-    PersistenceRule, PersistenceScopeDefinition, PersistenceTriggerKind;
+    PersistenceRule, PersistenceSaveMigration, PersistenceScopeDefinition, PersistenceTriggerKind;
 import bluelava.core.trust : ExecutableKind, ExecutionAuthorization, TrustTier;
 import bluelava.core.types : PropertyValue, PropertyValueKind;
 import bluelava.wardrobe.native.bson;
@@ -148,6 +149,61 @@ package BsonValue encodePropertyValue(const PropertyValue prop)
             break;
     }
     return doc;
+}
+
+/// Whether a stored property value has a known kind and, at every level, a value of that kind.
+package bool checkPropertyValue(const BsonValue doc)
+{
+    BsonValue kind, value;
+    if (doc.kind != BsonKind.document || !doc.tryGet("kind", kind) || !doc.tryGet("value", value) ||
+        (kind.kind != BsonKind.int32 && kind.kind != BsonKind.int64) ||
+        kind.intValue < PropertyValueKind.min || kind.intValue > PropertyValueKind.max)
+    {
+        return false;
+    }
+    final switch (cast(PropertyValueKind) kind.intValue)
+    {
+    case PropertyValueKind.boolean:
+        return value.kind == BsonKind.boolean;
+    case PropertyValueKind.signedInteger:
+    case PropertyValueKind.unsignedInteger:
+    case PropertyValueKind.enumeration:
+        return value.kind == BsonKind.int32 || value.kind == BsonKind.int64;
+    case PropertyValueKind.floatingPoint:
+        return value.kind == BsonKind.floatingPoint;
+    case PropertyValueKind.string:
+        return value.kind == BsonKind.stringValue;
+    case PropertyValueKind.bytes:
+        return value.kind == BsonKind.binary;
+    case PropertyValueKind.array:
+        if (value.kind != BsonKind.array)
+        {
+            return false;
+        }
+        foreach (ref item; value.arrayValues)
+        {
+            if (!checkPropertyValue(item))
+            {
+                return false;
+            }
+        }
+        return true;
+    case PropertyValueKind.map:
+        if (value.kind != BsonKind.document)
+        {
+            return false;
+        }
+        foreach (ref item; value.entries)
+        {
+            if (!checkPropertyValue(item.value))
+            {
+                return false;
+            }
+        }
+        return true;
+    case PropertyValueKind.unsupported:
+        return true;
+    }
 }
 
 package PropertyValue decodePropertyValue(const BsonValue doc)
@@ -637,6 +693,8 @@ private BsonValue encodePersistenceManifestConfig(const PersistenceManifestConfi
             if (s.relatedScopes.length != 0) item.set("relatedScopes", encodeStringList(s.relatedScopes));
             if (s.requiredParticipants.length != 0) item.set("requiredParticipants", encodeStringList(s.requiredParticipants));
             if (s.missingPolicy != PersistenceMissingPolicy.fail) item.set("missingPolicy", BsonValue.fromInt32(cast(int) s.missingPolicy));
+            if (s.missingPackagePolicy != PersistenceContentDependencyPolicy.fail)
+                item.set("missingPackagePolicy", BsonValue.fromInt32(cast(int) s.missingPackagePolicy));
             scopeArr ~= item;
         }
         doc.set("scopes", BsonValue.fromArray(scopeArr));
@@ -687,7 +745,88 @@ private BsonValue encodePersistenceManifestConfig(const PersistenceManifestConfi
         doc.set("participants", encodeStringList(cfg.participants));
     if (cfg.defaultSaveCategory.length != 0 && cfg.defaultSaveCategory != "save")
         doc.set("defaultSaveCategory", BsonValue.fromString(cfg.defaultSaveCategory));
+    if (cfg.saveVersion != 0)
+        doc.set("saveVersion", BsonValue.fromInt64(cfg.saveVersion));
+    if (cfg.migrations.length != 0)
+    {
+        BsonValue[] steps;
+        foreach (ref step; cfg.migrations)
+            steps ~= encodeSaveMigration(step);
+        doc.set("migrations", BsonValue.fromArray(steps));
+    }
     return doc;
+}
+
+private BsonValue encodeSaveMigration(const PersistenceSaveMigration step)
+{
+    import std.conv : to;
+
+    BsonValue[] operations;
+    foreach (ref op; step.operations)
+    {
+        BsonValue item = BsonValue.makeDocument([
+            BsonEntry("op", BsonValue.fromString(op.kind.to!string)),
+        ]);
+        foreach (field; [["scope", op.scopeIdentifier], ["component", op.component], ["script", op.script],
+            ["name", op.name], ["from", op.from], ["to", op.to]])
+        {
+            if (field[1].length != 0)
+                item.set(field[0], BsonValue.fromString(field[1]));
+        }
+        if (op.value.kind != PropertyValueKind.unsupported)
+            item.set("value", encodePropertyValue(op.value));
+        if (op.factor != 1)
+            item.set("factor", BsonValue.fromDouble(op.factor));
+        if (op.offset != 0)
+            item.set("offset", BsonValue.fromDouble(op.offset));
+        if (op.schemaVersion != 0)
+            item.set("version", BsonValue.fromInt64(op.schemaVersion));
+        operations ~= item;
+    }
+    return BsonValue.makeDocument([
+        BsonEntry("from", BsonValue.fromInt64(step.fromVersion)),
+        BsonEntry("to", BsonValue.fromInt64(step.toVersion)),
+        BsonEntry("requiresCode", BsonValue.fromBool(step.requiresCode)),
+        BsonEntry("operations", BsonValue.fromArray(operations)),
+    ]);
+}
+
+/// An operation that this version of the engine does not know fails the manifest's validation.
+private PersistenceSaveMigration decodeSaveMigration(const BsonValue doc)
+{
+    import std.conv : to;
+
+    PersistenceSaveMigration step;
+    step.fromVersion = cast(uint) bsonInt(doc, "from");
+    step.toVersion = cast(uint) bsonInt(doc, "to");
+    step.requiresCode = bsonBool(doc, "requiresCode");
+    BsonValue operations;
+    if (!doc.tryGet("operations", operations) || operations.kind != BsonKind.array) return step;
+    foreach (ref item; operations.arrayValues)
+    {
+        PersistenceMigrationOperation op;
+        try
+        {
+            op.kind = bsonStr(item, "op").to!PersistenceMigrationOperationKind;
+        }
+        catch (Exception)
+        {
+            op.kind = cast(PersistenceMigrationOperationKind) uint.max;
+        }
+        op.scopeIdentifier = bsonStr(item, "scope");
+        op.component = bsonStr(item, "component");
+        op.script = bsonStr(item, "script");
+        op.name = bsonStr(item, "name");
+        op.from = bsonStr(item, "from");
+        op.to = bsonStr(item, "to");
+        BsonValue field;
+        if (item.tryGet("value", field)) op.value = decodePropertyValue(field);
+        if (item.tryGet("factor", field)) op.factor = field.floatValue;
+        if (item.tryGet("offset", field)) op.offset = field.floatValue;
+        op.schemaVersion = cast(uint) bsonInt(item, "version");
+        step.operations ~= op;
+    }
+    return step;
 }
 
 private PersistenceManifestConfig decodePersistenceManifestConfig(const BsonValue doc)
@@ -717,6 +856,8 @@ private PersistenceManifestConfig decodePersistenceManifestConfig(const BsonValu
             if (item.tryGet("relatedScopes", sub)) s.relatedScopes = decodeStringList(sub);
             if (item.tryGet("requiredParticipants", sub)) s.requiredParticipants = decodeStringList(sub);
             s.missingPolicy = cast(PersistenceMissingPolicy) bsonInt(item, "missingPolicy", cast(long) PersistenceMissingPolicy.fail);
+            s.missingPackagePolicy = cast(PersistenceContentDependencyPolicy) bsonInt(item,
+                "missingPackagePolicy", cast(long) PersistenceContentDependencyPolicy.fail);
             cfg.scopes ~= s;
         }
     }
@@ -760,6 +901,11 @@ private PersistenceManifestConfig decodePersistenceManifestConfig(const BsonValu
     if (doc.tryGet("defaultActiveScopes", f)) cfg.defaultActiveScopes = decodeStringList(f);
     if (doc.tryGet("participants", f)) cfg.participants = decodeStringList(f);
     cfg.defaultSaveCategory = bsonStr(doc, "defaultSaveCategory", "save");
+    cfg.saveVersion = cast(uint) bsonInt(doc, "saveVersion");
+    if (doc.tryGet("migrations", f) && f.kind == BsonKind.array)
+    {
+        foreach (ref item; f.arrayValues) cfg.migrations ~= decodeSaveMigration(item);
+    }
     return cfg;
 }
 

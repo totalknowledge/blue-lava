@@ -1,0 +1,7 @@
+{
+  "identifier": "keeper",
+  "resource": "game://@script:keeper.js",
+  "language": "javascript",
+  "entryPoints": { "update": "on_update" },
+  "requiredSurfaces": ["domain", "entity", "component", "persistence", "session"]
+}

@@ -16,7 +16,7 @@ import bluelava.core.resource_cache : ResourceHandle;
 import bluelava.core.scripting : ScriptApiSurface, ScriptDefinition;
 import bluelava.core.scripting_runtime : GameplayScripting;
 import bluelava.core.trust : ContentOrigin, ExecutableKind, ExecutionAuthorization, ExecutionTrustPolicy, TrustTier;
-import bluelava.core.types : PropertyValue;
+import bluelava.core.types : PropertyValue, PropertyValueKind;
 import bluelava.modules.cutscene.api;
 import bluelava.modules.cutscene.controller : cutsceneModuleDescriptor;
 import bluelava.modules.input.api;
@@ -1847,4 +1847,75 @@ unittest
         assert(row.bindings == bindings);
         if (row.key != "lives") assert(row.location.canFind("ui/options.json#/root/children/"), row.location);
     }
+}
+
+// A manifest states its save version and migrations. A mistake in them stops cooking, because they change
+// players' saves, and the message says which step is wrong.
+unittest
+{
+    import bluelava.core.persistence_model;
+    import std.format : format;
+
+    GameManifest manifest;
+    string error;
+    bool parse(string persistence)
+    {
+        return parseManifestJson(`{"identifier": "harbor", "title": "Harbor", "persistence": {%s}}`
+            .format(persistence), manifest, error);
+    }
+    bool parseOperation(string operation)
+    {
+        return parse(`"saveVersion": 2, "migrations": [{"from": 1, "to": 2, "operations": [%s]}]`
+            .format(operation));
+    }
+
+    assert(parse(`"saveVersion": 3, "migrations": [
+        {"from": 1, "to": 2, "description": "Metres", "operations": [
+            {"op": "scaleProperty", "component": "game.hull", "property": "length", "factor": 0.01},
+            {"op": "renameData", "from": "coins", "to": "money", "scope": "campaign"}]},
+        {"from": 2, "to": 3, "requiresCode": true, "operations": [
+            {"op": "upgradeComponent", "component": "game.hull", "version": 4},
+            {"op": "addData", "script": "keeper", "key": "visits", "value": 0}]}]`), error);
+    assert(manifest.persistence.saveVersion == 3);
+    auto steps = manifest.persistence.migrations;
+    assert(steps.length == 2 && steps[1].requiresCode && !steps[0].requiresCode);
+    auto scale = steps[0].operations[0];
+    assert(scale.component == "game.hull" && scale.name == "length" && scale.factor == 0.01 && scale.offset == 0);
+    assert(steps[0].operations[1].scopeIdentifier == "campaign" && steps[0].operations[1].to == "money");
+    assert(steps[1].operations[0].name == "game.hull" && steps[1].operations[0].schemaVersion == 4);
+    assert(steps[1].operations[1].script == "keeper" &&
+        steps[1].operations[1].value.kind == PropertyValueKind.signedInteger);
+
+    foreach (version_; ["0", "-1", "1.5", `"2"`])
+    {
+        assert(!parse(`"saveVersion": ` ~ version_) && error.canFind("saveVersion"), error);
+    }
+    assert(!parse(`"migrations": {}`) && error.canFind("must be a list"), error);
+    assert(!parse(`"migrations": [{"from": 1}]`) && error.canFind("'from' and 'to'"), error);
+    assert(!parse(`"migrations": [{"from": 1, "to": 2, "operation": []}]`) && error.canFind("'operation'"), error);
+    foreach (operation, reason; [
+        `{"op": "renameCoins", "from": "a", "to": "b"}`: "there is no operation 'renameCoins'",
+        `{"from": "a", "to": "b"}`: "operation 1 needs an 'op'",
+        `{"op": "renameDomain", "from": "a"}`: "operation 1",
+        `{"op": "removeData", "key": "a", "sript": "b"}`: "unknown field 'sript'",
+        `{"op": "scaleData", "key": "a", "factor": "2"}`: "'factor' must be a number",
+        `{"op": "setData", "key": "a"}`: "operation 1",
+    ])
+    {
+        assert(!parseOperation(operation) && error.canFind(reason), operation ~ ": " ~ error);
+    }
+
+    // The policy and scope fields that decide what a save holds and when it is written.
+    assert(parse(`"policies": [{"identifier": "p", "triggers": ["lifecycleShutdown"], "includeEntities": false,
+        "maxRetainedAutosaves": 2, "periodicIntervalNanoseconds": 5000000000, "allowedEnvironments": ["server"],
+        "propertyRules": [{"target": "game.hull.rust", "include": false}]}],
+        "scopes": [{"identifier": "s", "missingPolicy": "ignore", "missingPackagePolicy": "warnAndPreserve"}]`), error);
+    auto policy = manifest.persistence.policies[0];
+    assert(policy.triggers == [PersistenceTriggerKind.lifecycleShutdown] && !policy.includeEntities &&
+        policy.includeComponents && policy.maxRetainedAutosaves == 2 &&
+        policy.periodicIntervalNanoseconds == 5_000_000_000 && policy.allowedEnvironments.length == 1);
+    assert(policy.propertyRules.length == 1 && !policy.propertyRules[0].include);
+    assert(manifest.persistence.scopes[0].missingPolicy == PersistenceMissingPolicy.ignore);
+    assert(manifest.persistence.scopes[0].missingPackagePolicy == PersistenceContentDependencyPolicy.warnAndPreserve);
+    assert(!parse(`"policies": [{"identifier": "p", "triggers": ["sometimes"]}]`), "an unknown trigger");
 }

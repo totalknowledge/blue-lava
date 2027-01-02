@@ -1030,6 +1030,19 @@ private enum octal(int n) = {
     return result;
 }();
 
+private string describeManifestProblem(const GameManifest manifest, ManifestStatus status)
+{
+    import bluelava.core.persistence_model : validatePersistenceManifestConfig;
+
+    string reason;
+    if (status == ManifestStatus.invalidPersistenceConfig &&
+        !validatePersistenceManifestConfig(manifest.persistence, reason))
+    {
+        return status.to!string ~ ": " ~ reason;
+    }
+    return status.to!string;
+}
+
 /// Reusable content cooker shared by Development Player, Builder, Designer, and automated builds.
 /// Cooks editable source project directories into Wardrobe content databases using incremental
 /// SHA-256 tracking, staged atomic swaps, and `wardrobe_close_checked`.
@@ -1191,7 +1204,7 @@ final class ContentCooker
             {
                 pkgRep.ok = false;
                 pkgRep.diagnostics ~= CookDiagnostic(true, pkgRep.packageIdentifier, layout.manifestPath,
-                    "Manifest validation failed: " ~ mStatus.to!string);
+                    "Manifest validation failed: " ~ describeManifestProblem(manifest, mStatus));
             }
             else
             {
@@ -1483,7 +1496,7 @@ final class ContentCooker
         if (mStatus != ManifestStatus.success)
         {
             rep.diagnostics ~= CookDiagnostic(true, rep.packageIdentifier, layout.manifestPath,
-                "Manifest validation failed: " ~ mStatus.to!string);
+                "Manifest validation failed: " ~ describeManifestProblem(manifest, mStatus));
             return rep;
         }
 

@@ -12,13 +12,13 @@ import bluelava.cooking.project_model : resolveProjectPath;
 import bluelava.core.scripting : ScriptApiSurface;
 import bluelava.designer.build_command : DesignerCommand, DesignerCommandRequest, designerCommandArguments;
 import bluelava.designer.edit_history : EditHistory, FileState, captureFiles;
+import bluelava.designer.assets;
 import bluelava.designer.input_mapping;
 import bluelava.designer.flow : FlowNode, FlowNodeKind;
 import bluelava.designer.flow_panel : FlowCanvas, FlowPanel;
 import bluelava.designer.interface_designer;
 import bluelava.designer.modeling;
-import bluelava.designer.room_brush;
-import bluelava.designer.projects : writeRoomStroke;
+import bluelava.designer.room;
 import bluelava.designer.tiles;
 import bluelava.designer.sprites;
 import bluelava.designer.timeline;
@@ -1158,7 +1158,7 @@ private UiControlDescription dialogShell(string identifier, string title, string
 }
 
 /// Drives the project list and the Build menu.
-final class DesignerController : UiEventListener, InputListener, DomainViewportListener, InterfaceCanvasListener
+final class DesignerController : UiEventListener, InputListener, DomainViewportListener, RoomEditor, InterfaceCanvasListener
 {
     private UiCapability ui;
     private FlowPanel flowPanel;
@@ -1233,6 +1233,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private InputCapability editInput;
     /// Undo and redo: one history for the Domain Modeler's project, one for each interface file.
     private EditHistory[string] histories;
+    private AssetPlan pendingAsset;
+    private AssetPlan[] assetPast, assetFuture;
     /// The Property Inspector's component property editors, in the order of `propertyKeys`.
     private UiControlHandle[] propertyRows;
     private string[] propertyKeys;
@@ -1266,133 +1268,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     /// The input definitions listed in the manifest by an edit here, by the manifest's path.
     private string[string] listedInputs;
     private bool[string] openModals;
-    private enum ulong roomGroup = 33;
-    private enum ulong roomBase = 1_000_000;
-    private string[] roomMeshes;
     private string[] addPrefabs;
-
-    private RoomKitItem[] roomItems;
-
-    private UiCollectionItem[] roomPalette()
-    {
-        import std.file : dirEntries, SpanMode, isDir;
-        import std.path : extension, relativePath, stripExtension;
-        import std.algorithm : canFind, sort;
-        import std.string : toLower, replace;
-        roomMeshes = null;
-        roomItems = null;
-        if (!composition.sourceRoot.length || twoDimensionalView(modelerView)) return null;
-        bool[string] sources;
-        try
-        {
-            foreach (folder; ["scene", ".bluelava/imports"])
-            {
-                auto root = buildPath(composition.sourceRoot,folder);
-                if (!exists(root) || !isDir(root)) continue;
-                foreach (file; dirEntries(root,SpanMode.depth,false))
-                {
-                    if (!file.isFile || file.isSymlink) continue;
-                    auto name = relativePath(file.name,root).replace("\\","/");
-                    if (folder != "scene")
-                    {
-                        if (extension(name) != ".json") continue;
-                        name = stripExtension(name);
-                    }
-                    if ([".x3d",".obj",".glb",".gltf",".fbx"].canFind(extension(name).toLower))
-                        sources[name] = true;
-                }
-            }
-        }
-        catch (Exception ex) { showStatus(ex.msg); }
-        roomMeshes = sources.keys;
-        roomMeshes.sort();
-        if (!roomMeshes.length) return null;
-        auto rows = [UiCollectionItem(roomGroup,0,0,"Room brush")];
-        foreach (i,name; roomMeshes)
-        {
-            auto row = UiCollectionItem(roomBase+i,roomGroup,roomBase+i,name);
-            RoomKitItem item;
-            try { item = RoomKitItem.read(composition.sourceRoot,name); }
-            catch (Exception ex) { showStatus(ex.msg); }
-            roomItems ~= item;
-            row.icon = "inline-svg:" ~ item.thumbnail();
-            rows ~= row;
-        }
-        return rows;
-    }
-
-    private void beginRoomBrush()
-    {
-        auto painter = cast(RoomPainter)viewport;
-        size_t prefab = targetPrefab();
-        auto index = cast(size_t)(addKind-roomBase);
-        if (painter is null || index >= roomMeshes.length || prefab == size_t.max ||
-            !sceneHost(prefab).length || twoDimensionalView(modelerView))
-        {
-            failDialog(modelerAddErrorIdentifier,"Select a prefab with a 3D scene in the live viewport.");
-            return;
-        }
-        auto path = composition.nodes[prefab].prefabPath;
-        auto host = sceneHost(prefab);
-        auto manifest = composition.manifestPath;
-        RoomBrush brush;
-        if (!readNumbers([modelerAddXIdentifier,modelerAddYIdentifier,modelerAddZIdentifier],brush.size) ||
-            brush.size[].canFind!(x => !(x >= 0.001 && x <= 100000)))
-        {
-            failDialog(modelerAddErrorIdentifier,"Enter positive reference dimensions (0.001 to 100000).");
-            return;
-        }
-        brush.resource = "@scene:" ~ roomMeshes[index];
-        // SceneInstanceComponent owns the coordinate basis and unit. Never bake a
-        // conversion into the mesh or overwrite the host convention on placement.
-        foreach (node; composition.nodes)
-        {
-            if (node.kind != CompositionNodeKind.component || node.name != sceneInstanceComponentType ||
-                node.prefabPath != path || node.parent >= composition.nodes.length ||
-                composition.nodes[node.parent].localId != host || node.properties.type != JSONType.object) continue;
-            auto up = "upAxis" in node.properties;
-            if (up && up.type == JSONType.integer && up.integer >= 1 && up.integer <= 6)
-            {
-                brush.normal = cast(int)((up.integer-1)/2);
-                brush.direction = up.integer % 2 ? 1 : -1;
-            }
-            break;
-        }
-        brush.spacing = brush.size[brush.u];
-        brush.commit = (RoomBrush finished) {
-            auto current = targetPrefab();
-            if (manifest != composition.manifestPath || current == size_t.max ||
-                composition.nodes[current].prefabPath != path || sceneHost(current) != host)
-            {
-                painter.startRoomBrush(RoomBrush.init);
-                showStatus("Scene changed. Choose a room brush again.");
-                return;
-            }
-            auto before = captureFiles([path,manifest]);
-            string error;
-            if (!before[0].exists || !before[1].exists)
-            {
-                showStatus("Cannot read the room or manifest.");
-                return;
-            }
-            if (!writeRoomStroke(path,host,finished,error) ||
-                (FileState.capture(path).text != before[0].text &&
-                 (!ensureManifestCapability(manifest,"bluelava.scene.presentation",error) ||
-                  !enableManifestPhysics(manifest,error))))
-            {
-                string rollback;
-                foreach (state; before)
-                    if (!state.restore(rollback)) error ~= " " ~ rollback;
-                showStatus(error);
-                return;
-            }
-            if (history(modelerHistoryKey()).record("Room " ~ finished.action.to!string,before,true))
-                reloadComposition(path,null,CompositionNodeKind.prefab);
-        };
-        closeDialog(modelerAddDialogIdentifier);
-        painter.startRoomBrush(brush);
-        showStatus("Drag to paint. P paint, X replace, E erase, R turn, G grid, T plane, PgUp/Dn level, [ ] spacing, Esc exit.");
-    }
     private enum ulong addKindIdBase = 900_000;
     private ulong[] addKindIds;
     /// The kind chosen in the Add dialog (an Add item id), or 0 for a group row.
@@ -1537,6 +1413,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         string listError = refresh();
         installModuleBar();
         cast(void) ui.setNaturalScrolling(projects.naturalScrolling());
+        setChecked(openProjectOnNewAddIdentifier, projects.openProjectOnNewAdd());
         setChecked(naturalScrollingIdentifier, projects.naturalScrolling());
         setField(packagingToolsIdentifier, projects.packagingToolDirectories());
         if (!opened)
@@ -1693,6 +1570,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if (event.kind == UiEventKind.splitterResized && event.controlIdentifier.length != 0)
         {
             saveSplitterPosition(event);
+            return;
+        }
+        if (event.kind == UiEventKind.checkboxChanged &&
+            event.controlIdentifier == openProjectOnNewAddIdentifier)
+        {
+            projects.setOpenProjectOnNewAdd(event.value == 1);
             return;
         }
         if (event.kind == UiEventKind.checkboxChanged &&
@@ -3090,16 +2973,33 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
     }
 
-    private void openPath(string path)
+    private void openPath(string path, string action = null)
     {
         string error;
         if (!projects.open(path, error))
         {
+            if (action.length)
+            {
+                cast(void) refresh();
+                error = action ~ " " ~ baseName(path) ~ " but could not open it. " ~ error;
+            }
             showStatus(error);
             return;
         }
         cast(void) refresh();
-        showStatus(withWarning("Opened " ~ nameOf(path) ~ "."));
+        showStatus(withWarning(action.length ? action ~ " " ~ baseName(path) ~ " and opened it."
+            : "Opened " ~ nameOf(path) ~ "."));
+    }
+
+    private void finishNewOrAdd(string path, string action)
+    {
+        if (projects.openProjectOnNewAdd())
+        {
+            openPath(path, action);
+            return;
+        }
+        cast(void) refresh();
+        showStatus(withWarning(action ~ " " ~ baseName(path) ~ "."));
     }
 
     private void beginCreate()
@@ -3122,8 +3022,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             return;
         }
         closeDialog(newDialogIdentifier);
-        cast(void) refresh();
-        showStatus(withWarning("Created " ~ baseName(created) ~ "."));
+        finishNewOrAdd(created, "Created");
     }
 
     private void addProject(string path)
@@ -3134,8 +3033,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             showStatus(error);
             return;
         }
-        cast(void) refresh();
-        showStatus(withWarning("Added " ~ baseName(path) ~ "."));
+        finishNewOrAdd(path, "Added");
     }
 
     private void beginImport()
@@ -3448,6 +3346,18 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     private bool handlePageAction(string identifier)
     {
+        if (identifier == assetFind || identifier == assetMove || identifier == assetDelete)
+        {
+            pendingAsset = previewAsset(interfaceSourceRoot(), fieldText(assetQuery).strip,
+                identifier == assetMove ? fieldText(assetDestination).strip : "", identifier == assetDelete);
+            setField(assetReport, pendingAsset.report);
+            return true;
+        }
+        if (identifier == assetApply || identifier == assetUndo || identifier == assetRedo)
+        {
+            changeAsset(identifier);
+            return true;
+        }
         if (handleLiveRunAction(identifier))
         {
             return true;
@@ -3505,7 +3415,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             else
             {
                 foreach (identifier; [moduleProjectsIdentifier, moduleDesignerIdentifier,
-                    moduleModelerIdentifier, moduleScriptIdentifier, moduleInputIdentifier])
+                    moduleModelerIdentifier, moduleScriptIdentifier, moduleInputIdentifier, moduleAssetsIdentifier])
                 {
                     cast(void) ui.addToSelectionGroup(moduleGroup, ui.findControl(identifier));
                 }
@@ -3520,6 +3430,17 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     private bool showModule(string identifier)
     {
+        if (identifier == moduleAssetsIdentifier)
+        {
+            showPage(assetsPageIdentifier);
+            if (assetPast.length && assetPast[$-1].root != interfaceSourceRoot() ||
+                assetFuture.length && assetFuture[$-1].root != interfaceSourceRoot())
+            {
+                assetPast = null;
+                assetFuture = null;
+            }
+            return handlePageAction(assetFind);
+        }
         if (identifier == moduleProjectsIdentifier)
         {
             showPage(projectsPageIdentifier);
@@ -3579,7 +3500,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             updateViewportVisibility();
         }
         foreach (identifier; [projectsPageIdentifier, designerPageIdentifier, modelerPageIdentifier,
-            flowPageIdentifier, scriptPageIdentifier, inputPageIdentifier, settingsPageIdentifier])
+            flowPageIdentifier, scriptPageIdentifier, inputPageIdentifier, settingsPageIdentifier, assetsPageIdentifier])
         {
             cast(void) ui.setVisible(ui.findControl(identifier), identifier == page);
         }
@@ -4458,7 +4379,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             cast(void) ui.removeCollectionItem(list, id);
         }
         addKindIds = null;
-        foreach (UiCollectionItem item; modelerAddKinds(addPrefabs, twoDimensionalView(modelerView)) ~ roomPalette())
+        foreach (UiCollectionItem item; modelerAddKinds(addPrefabs, twoDimensionalView(modelerView)))
         {
             // Offset so the rows never share ids with the Designer's other collections.
             item.id += addKindIdBase;
@@ -7991,8 +7912,59 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         return step(false);
     }
 
+    private bool changeAsset(string action)
+    {
+        bool back = action == assetUndo;
+        bool again = action == assetRedo;
+        AssetPlan plan = back ? (assetPast.length ? assetPast[$-1] : AssetPlan.init) :
+            again ? (assetFuture.length ? assetFuture[$-1] : AssetPlan.init) : pendingAsset;
+        if (!plan.ready || plan.root != interfaceSourceRoot() || (!back && !again &&
+            (plan.query != fieldText(assetQuery).strip ||
+             (!plan.deleting && plan.destination != fieldText(assetDestination).strip))))
+        {
+            setField(assetReport, back || again ? "No matching edit." : "Preview the change first.");
+            return false;
+        }
+        if (uiDirty || scriptDirty || timelineOpen)
+        {
+            setField(assetReport, "Save pending edits and close the timeline first.");
+            return false;
+        }
+        string error;
+        if (!applyAsset(plan, back, error))
+        {
+            setField(assetReport, error);
+            return false;
+        }
+        pendingAsset = AssetPlan.init;
+        foreach (edits; histories) plan.protectHistory(edits);
+        if (back)
+        {
+            assetPast = assetPast[0 .. $-1];
+            assetFuture ~= plan;
+        }
+        else
+        {
+            assetFuture = again ? assetFuture[0 .. $-1] : null;
+            assetPast ~= plan;
+            if (assetPast.length > EditHistory.limit) assetPast = assetPast[1 .. $].dup;
+        }
+        string path = back ? plan.source : plan.destination;
+        setField(assetQuery, path);
+        setField(assetDestination, "");
+        refreshComposition();
+        if (uiDocument !is null) reloadInterface();
+        refreshInterfaces();
+        refreshInput();
+        setField(assetReport, (back ? "Undid " : again ? "Redid " : "Applied ") ~
+            (plan.deleting ? "deletion of " ~ plan.source : plan.source ~ " → " ~ plan.destination) ~ error);
+        return true;
+    }
+
     private bool step(bool backward)
     {
+        if (shownPage == assetsPageIdentifier)
+            return changeAsset(backward ? assetUndo : assetRedo);
         // A field being typed in keeps Ctrl+Z for itself, and the Modeler's fields write when they
         // lose focus; the UI Designer's are written here, so the undo starts from what is shown.
         if (shownPage == designerPageIdentifier)
@@ -9350,6 +9322,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 showGameCamera(!gameCameraShown);
                 showStatus(gameCameraShown ? "Showing the game camera." : "Showing the editor view.");
                 return true;
+            case modelerRoomToolIdentifier:
+                showGameCamera(false);
+                auto painter = cast(RoomPainter) viewport;
+                if (painter !is null)
+                    painter.nextRoomPiece();
+                return true;
             case modelerFrameIdentifier:
                 showGameCamera(false);
                 if (viewport !is null)
@@ -9642,13 +9620,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private void chooseAddKind(ulong kind)
     {
         bool wasTiles = addKind == modelerAddTiles;
-        bool room = kind >= roomBase;
-        bool wasRoom = addKind >= roomBase;
-        bool prefab = kind >= modelerAddPrefabBase && !room;
+        bool prefab = kind >= modelerAddPrefabBase;
         bool isDomain = kind == modelerAddGameplayDomain || kind == modelerAddMenuDomain;
         bool isNewPrefab = kind == modelerAddNewPrefab || kind == modelerAddSelection;
         bool isEntity = !prefab && !isDomain && !isNewPrefab;
-        string defaultName = room ? "Room brush" : prefab ? null : modelerAddDefaultName(kind);
+        string defaultName = prefab ? null : modelerAddDefaultName(kind);
         addKind = prefab || defaultName !is null ? kind : 0;
         string name = fieldText(modelerAddNameIdentifier);
         if (!prefab && defaultName !is null && (name.length == 0 || name == addDefaultName))
@@ -9657,10 +9633,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             addDefaultName = defaultName;
         }
         bool asset = kind == modelerAddAssetFile || kind == modelerAddTiles;
-        setField(modelerAddDialogIdentifier ~ ".coordinates", room ? "Box size" : kind == modelerAddTiles ? "Tile set" : "Position");
-        if (wasRoom && !room)
-            foreach (i,field; [modelerAddXIdentifier,modelerAddYIdentifier,modelerAddZIdentifier])
-                setField(field,savedAddPosition[i]);
+        setField(modelerAddDialogIdentifier ~ ".coordinates", kind == modelerAddTiles ? "Tile set" : "Position");
         if ((kind == modelerAddTiles) != wasTiles)
         {
             foreach (i, field; [modelerAddXIdentifier, modelerAddYIdentifier, modelerAddZIdentifier])
@@ -9676,13 +9649,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 setField(modelerAddHeightIdentifier, defaultMapHeight.to!string);
             }
         }
-        if (room && kind-roomBase < roomItems.length)
-            foreach (i,field; [modelerAddXIdentifier,modelerAddYIdentifier,modelerAddZIdentifier])
-            {
-                if (!wasRoom) savedAddPosition[i] = fieldText(field);
-                setField(field,formatNumber(roomItems[cast(size_t)(kind-roomBase)].size[i]));
-            }
-        cast(void) ui.setEnabled(ui.findControl(modelerAddNameIdentifier), !prefab && !room);
+        cast(void) ui.setEnabled(ui.findControl(modelerAddNameIdentifier), !prefab);
         foreach (identifier; [modelerAddXIdentifier, modelerAddYIdentifier, modelerAddZIdentifier])
         {
             cast(void) ui.setEnabled(ui.findControl(identifier), isEntity);
@@ -9737,8 +9704,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             hint = "Choose what to add.";
         }
-        setField(modelerAddHintIdentifier, room ?
-            "Centered mesh. XYZ box dimensions define collision and overlap. G grid, R turn, P paint, X replace, E erase, Esc finish." : hint);
+        setField(modelerAddHintIdentifier, hint);
     }
 
     private int mapSide(string field)
@@ -10052,11 +10018,6 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     private void confirmAddEntity(string preparedScene = null)
     {
-        if (addKind >= roomBase)
-        {
-            beginRoomBrush();
-            return;
-        }
         if (addKind == 0)
         {
             failDialog(modelerAddErrorIdentifier, "Choose what to add.");
@@ -13809,6 +13770,89 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         recordModeler("Edit the collider of " ~ composition.nodes[entity].name, before);
         showStatus("Saved " ~ baseName(node.prefabPath) ~ ".");
         reloadComposition(node.prefabPath, node.localId, CompositionNodeKind.component, node.componentIndex);
+    }
+
+    int roomUpAxis()
+    {
+        auto prefab = targetPrefab();
+        if (prefab == size_t.max) return 1;
+        auto host = sceneHost(prefab);
+        foreach (node; composition.nodes)
+        {
+            if (node.kind != CompositionNodeKind.component || node.name != sceneInstanceComponentType ||
+                node.prefabPath != composition.nodes[prefab].prefabPath ||
+                node.parent >= composition.nodes.length || composition.nodes[node.parent].localId != host ||
+                node.properties.type != JSONType.object) continue;
+            auto up = "upAxis" in node.properties;
+            // SceneAxis encodes each positive/negative pair consecutively.
+            if (up && up.type == JSONType.integer && up.integer >= 1 && up.integer <= 6)
+                return cast(int)((up.integer - 1) / 2);
+        }
+        return 1;
+    }
+
+    RoomPiece[] roomPalette()
+    {
+        import std.path : dirName;
+        import std.math : isFinite;
+        import std.json : parseJSON;
+        RoomPiece[] scenes;
+        string root = buildPath(composition.sourceRoot, "scene");
+        string kit = buildPath(dirName(composition.sourceRoot), "room-kit.json");
+        JSONValue dimensions;
+        if (composition.sourceRoot.length && exists(kit) && isFile(kit))
+            dimensions = parseJSON(readText(kit));
+        foreach (key; roomMeshNames(composition.sourceRoot, modelerAssetExtensions))
+        {
+            RoomPiece item;
+            item.scene = "content://@scene:" ~ key;
+            item.thumbnail = buildPath(root, key) ~ ".png";
+            if (dimensions.type == JSONType.object)
+                if (auto size = key in dimensions)
+                {
+                    if (size.type != JSONType.array || size.array.length != 3)
+                        throw new Exception("Expected [width, height, depth] for " ~ key);
+                    foreach (i, value; size.array)
+                    {
+                        double length = value.toString.to!double;
+                        if (!isFinite(length) || length <= 0)
+                            throw new Exception("Invalid room dimensions for " ~ key);
+                        item.size[i] = length;
+                    }
+                }
+            scenes ~= item;
+        }
+        return scenes;
+    }
+
+    void commitRoom(RoomStroke stroke)
+    {
+        import bluelava.designer.projects : applyRoomStroke;
+        auto prefab = targetPrefab();
+        if (prefab == size_t.max || !sceneHost(prefab).length)
+        {
+            showStatus("Select a prefab with a scene instance before painting.");
+            return;
+        }
+        string path = composition.nodes[prefab].prefabPath;
+        auto before = captureFiles([path, composition.manifestPath]);
+        string error;
+        if (!applyRoomStroke(path, sceneHost(prefab), stroke, error))
+        {
+            showStatus(error);
+            return;
+        }
+        if (stroke.mode != RoomMode.erase && !enableManifestPhysics(composition.manifestPath, error))
+        {
+            string restoreError;
+            foreach (state; before)
+                if (!state.restore(restoreError))
+                    error ~= " " ~ restoreError;
+            showStatus(error);
+            return;
+        }
+        history(modelerHistoryKey()).recordStroke("Room " ~ stroke.mode.to!string, before);
+        reloadComposition(path, null, CompositionNodeKind.prefab);
     }
 
     void viewportToolChanged(GizmoTool tool)

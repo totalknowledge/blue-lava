@@ -20,10 +20,11 @@ import bluelava.modules.input.api;
 import bluelava.modules.ui.api;
 import bluelava.modules.video.presentation_api : VideoFit, VideoPlacement;
 import bluelava.wardrobe.native.bson;
-import std.algorithm.searching : endsWith, startsWith;
+import std.algorithm.searching : canFind, endsWith, startsWith;
 import std.algorithm.sorting : sort;
 import std.array : replace, split;
-import std.conv : to;
+import std.conv : ConvException, to;
+import std.exception : enforce;
 import std.json : JSONType, JSONValue, parseJSON;
 import std.string : indexOf, toLower;
 
@@ -614,6 +615,10 @@ private PersistenceManifestConfig parsePersistenceManifestJson(const JSONValue o
                 else if (auth == "userlocal") s.authority = PersistenceAuthority.userLocal;
                 else if (auth == "readonly") s.authority = PersistenceAuthority.readOnly;
                 else s.authority = PersistenceAuthority.sharedLocal;
+                foreach (envName; jStrList(item, "allowedEnvironments"))
+                    s.allowedEnvironments ~= parseEnv(envName);
+                s.missingPolicy = jEnum(item, "missingPolicy", s.missingPolicy);
+                s.missingPackagePolicy = jEnum(item, "missingPackagePolicy", s.missingPackagePolicy);
                 cfg.scopes ~= s;
             }
         }
@@ -629,17 +634,27 @@ private PersistenceManifestConfig parsePersistenceManifestJson(const JSONValue o
                 p.scopes = jStrList(item, "scopes");
                 p.destinationProvider = jStr(item, "destinationProvider");
                 p.maxRetainedSaves = cast(uint) jInt(item, "maxRetainedSaves", 0);
+                p.maxRetainedAutosaves = cast(uint) jInt(item, "maxRetainedAutosaves", 0);
+                p.maxRetainedCheckpoints = cast(uint) jInt(item, "maxRetainedCheckpoints", 0);
+                foreach (envName; jStrList(item, "allowedEnvironments"))
+                    p.allowedEnvironments ~= parseEnv(envName);
+                p.requiredAuthority = jEnum(item, "requiredAuthority", p.requiredAuthority);
+                foreach (trigger; jStrList(item, "triggers"))
+                    p.triggers ~= trigger.to!PersistenceTriggerKind;
+                p.periodicIntervalNanoseconds = cast(ulong) jInt(item, "periodicIntervalNanoseconds", 0);
+                p.includeDomains = jBool(item, "includeDomains", p.includeDomains);
+                p.includeEntities = jBool(item, "includeEntities", p.includeEntities);
+                p.includeComponents = jBool(item, "includeComponents", p.includeComponents);
                 p.includeSystems = jBool(item, "includeSystems", p.includeSystems);
                 p.includeGameData = jBool(item, "includeGameData", p.includeGameData);
                 p.includeCapabilities = jBool(item, "includeCapabilities", p.includeCapabilities);
-                if (auto rules = "domainRules" in item)
-                {
-                    if (rules.type == JSONType.array)
-                    {
-                        foreach (ref rule; rules.array)
-                            p.domainRules ~= PersistenceRule(jStr(rule, "target"), jBool(rule, "include", true));
-                    }
-                }
+                p.domainRules = parsePersistenceRules(item, "domainRules");
+                p.entityTagRules = parsePersistenceRules(item, "entityTagRules");
+                p.entityDefinitionRules = parsePersistenceRules(item, "entityDefinitionRules");
+                p.componentRules = parsePersistenceRules(item, "componentRules");
+                p.propertyRules = parsePersistenceRules(item, "propertyRules");
+                p.participantRules = parsePersistenceRules(item, "participantRules");
+                p.gameDataRules = parsePersistenceRules(item, "gameDataRules");
                 string mode = jStr(item, "mode", "checkpoint").toLower();
                 if (mode == "incremental") p.mode = PersistenceOperationMode.incremental;
                 else if (mode == "selectiveupdate") p.mode = PersistenceOperationMode.selectiveUpdate;
@@ -651,7 +666,205 @@ private PersistenceManifestConfig parsePersistenceManifestJson(const JSONValue o
     cfg.defaultActiveScopes = jStrList(obj, "defaultActiveScopes");
     cfg.participants = jStrList(obj, "participants");
     cfg.defaultSaveCategory = jStr(obj, "defaultSaveCategory", "save");
+    if (auto value = "saveVersion" in obj)
+    {
+        cfg.saveVersion = parseSaveVersion(*value, "persistence.saveVersion");
+    }
+    if (auto steps = "migrations" in obj)
+    {
+        enforce(steps.type == JSONType.array, "persistence.migrations must be a list");
+        foreach (ref step; steps.array)
+        {
+            cfg.migrations ~= parseSaveMigration(step);
+        }
+    }
     return cfg;
+}
+
+private PersistenceRule[] parsePersistenceRules(const JSONValue policy, string key)
+{
+    PersistenceRule[] rules;
+    if (auto list = key in policy)
+    {
+        enforce(list.type == JSONType.array, key ~ " must be a list");
+        foreach (ref rule; list.array)
+        {
+            rules ~= PersistenceRule(jStr(rule, "target"), jBool(rule, "include", true),
+                jBool(rule, "overrideMetadata"));
+        }
+    }
+    return rules;
+}
+
+private T jEnum(T)(const JSONValue obj, string key, T fallback)
+{
+    string name = jStr(obj, key);
+    return name.length == 0 ? fallback : name.to!T;
+}
+
+private uint parseSaveVersion(const JSONValue value, string what)
+{
+    enforce(value.type == JSONType.integer && value.integer >= 1 && value.integer <= uint.max,
+        what ~ " must be a whole number from 1");
+    return cast(uint) value.integer;
+}
+
+/// Reads one step of `persistence.migrations`. A mistake here would damage players' saves, so nothing
+/// that the step does not understand is skipped.
+private PersistenceSaveMigration parseSaveMigration(const JSONValue obj)
+{
+    enforce(obj.type == JSONType.object && "from" in obj && "to" in obj,
+        "a save migration is an object with 'from' and 'to' versions");
+    PersistenceSaveMigration step;
+    step.fromVersion = parseSaveVersion(obj["from"], "a save migration's 'from'");
+    step.toVersion = parseSaveVersion(obj["to"], "a save migration's 'to'");
+    string label = "save migration from version " ~ step.fromVersion.to!string;
+    foreach (key, ref value; obj.object)
+    {
+        switch (key)
+        {
+        case "from":
+        case "to":
+        case "description":
+            break;
+        case "requiresCode":
+            enforce(value.type == JSONType.true_ || value.type == JSONType.false_,
+                label ~ ": 'requiresCode' must be true or false");
+            step.requiresCode = value.boolean;
+            break;
+        case "operations":
+            enforce(value.type == JSONType.array, label ~ ": 'operations' must be a list");
+            foreach (i, ref item; value.array)
+            {
+                step.operations ~= parseMigrationOperation(item,
+                    label ~ ", operation " ~ (i + 1).to!string);
+            }
+            break;
+        default:
+            throw new Exception(label ~ " has the unknown field '" ~ key ~ "'");
+        }
+    }
+    return step;
+}
+
+private PersistenceMigrationOperation parseMigrationOperation(const JSONValue obj, string label)
+{
+    alias Kind = PersistenceMigrationOperationKind;
+    enforce(obj.type == JSONType.object && jStr(obj, "op").length != 0, label ~ " needs an 'op'");
+    PersistenceMigrationOperation op;
+    string name = jStr(obj, "op");
+    try
+    {
+        op.kind = name.to!Kind;
+    }
+    catch (ConvException)
+    {
+        throw new Exception(label ~ ": there is no operation '" ~ name ~ "'");
+    }
+
+    // The fields that the operation has, apart from `scope`, which every one accepts.
+    string[] fields;
+    final switch (op.kind)
+    {
+    case Kind.renameDomain:
+    case Kind.renameResource:
+    case Kind.renameScript:
+    case Kind.renameComponent:
+        fields = ["from", "to"];
+        break;
+    case Kind.removeDomain:
+        fields = ["domain"];
+        break;
+    case Kind.removeResource:
+        fields = ["resource"];
+        break;
+    case Kind.removeComponent:
+        fields = ["component"];
+        break;
+    case Kind.upgradeComponent:
+        fields = ["component", "version"];
+        break;
+    case Kind.renameProperty:
+        fields = ["component", "from", "to"];
+        break;
+    case Kind.removeProperty:
+        fields = ["component", "property"];
+        break;
+    case Kind.setProperty:
+    case Kind.addProperty:
+        fields = ["component", "property", "value"];
+        break;
+    case Kind.scaleProperty:
+        fields = ["component", "property", "factor", "offset"];
+        break;
+    case Kind.renameData:
+        fields = ["script", "from", "to"];
+        break;
+    case Kind.removeData:
+        fields = ["script", "key"];
+        break;
+    case Kind.setData:
+    case Kind.addData:
+        fields = ["script", "key", "value"];
+        break;
+    case Kind.scaleData:
+        fields = ["script", "key", "factor", "offset"];
+        break;
+    }
+    // The component is what these two change, not where a property is.
+    bool wholeComponent = op.kind == Kind.removeComponent || op.kind == Kind.upgradeComponent;
+    foreach (key, ref value; obj.object)
+    {
+        if (key == "op")
+        {
+            continue;
+        }
+        enforce(key == "scope" || fields.canFind(key),
+            label ~ ": " ~ name ~ " has the unknown field '" ~ key ~ "'");
+        if (key == "value")
+        {
+            op.value = jsonToPropertyValue(value);
+            continue;
+        }
+        if (key == "version")
+        {
+            op.schemaVersion = parseSaveVersion(value, label ~ ": 'version'");
+            continue;
+        }
+        if (key == "factor" || key == "offset")
+        {
+            enforce(value.type == JSONType.integer || value.type == JSONType.uinteger ||
+                value.type == JSONType.float_, label ~ ": '" ~ key ~ "' must be a number");
+            (key == "factor" ? op.factor : op.offset) = jFloat(obj, key);
+            continue;
+        }
+        enforce(value.type == JSONType.string && value.str.length != 0,
+            label ~ ": '" ~ key ~ "' must be a name");
+        switch (key)
+        {
+        case "scope":
+            op.scopeIdentifier = value.str;
+            break;
+        case "from":
+            op.from = value.str;
+            break;
+        case "to":
+            op.to = value.str;
+            break;
+        case "script":
+            op.script = value.str;
+            break;
+        case "component":
+            (wholeComponent ? op.name : op.component) = value.str;
+            break;
+        default:
+            op.name = value.str;
+            break;
+        }
+    }
+    string problem;
+    enforce(validateMigrationOperation(op, problem), label ~ ": " ~ problem);
+    return op;
 }
 
 /// Parses an editable configuration layer JSON file (`configuration/*.json`).

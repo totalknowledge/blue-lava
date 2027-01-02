@@ -1,0 +1,8 @@
+{
+  "projectIdentifier": "harbor",
+  "displayName": "Harbor",
+  "sourceRoot": "project",
+  "buildRoot": "build",
+  "bundleRoot": "bundle",
+  "gameDatabaseName": "harbor"
+}

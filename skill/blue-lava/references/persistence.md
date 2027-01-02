@@ -31,3 +31,11 @@ Script build hooks run only with `--dev-trust` on a project the user has trusted
 - For Microsoft Store `.msix` logos, pick one PNG, JPEG, WebP, or BMP image in Designer (**Build → Package...**) and packaging generates the required logo sizes (or provide a folder containing `StoreLogo.png`, `Square150x150Logo.png`, and `Square44x44Logo.png`).
 - `includeReadme` in `project.json` controls copying a regular, non-symlink `README.md` into the bundle; override per build with `--include-readme` or `--no-readme`.
 - A manifest scope whose provider is `saves` needs a writable store. The Player creates the default store when the user did not pass `--save-store saves=PATH`. Save and preference writes stay off the steady-state simulation path. Schema migrations belong to the participant that owns the data.
+
+## Save versions
+
+- When a change to a released game makes its older saves wrong (renamed domain, prefab, script, component, property or data key, different units, removed content), raise `persistence.saveVersion` in `manifest.json` by one and add a step `{"from": N, "to": N+1, "operations": [...]}` to `persistence.migrations`. Keep all earlier steps. A game without `saveVersion` is at version 1.
+- Operations: `renameDomain`, `renameResource`, `renameScript`, `renameComponent` (`from`, `to`); `removeDomain` (`domain`), `removeResource` (`resource`), `removeComponent` (`component`), `upgradeComponent` (`component`, `version`); `renameProperty` (`component`, `from`, `to`); `removeProperty`, `setProperty`, `addProperty`, `scaleProperty` (`component`, `property`, and `value` or `factor` and `offset`); `renameData` (`from`, `to`), `removeData`, `setData`, `addData`, `scaleData` (`key`, and `value` or `factor` and `offset`). Data operations take `script` for values from `persistence_script_set_*`. Every operation takes an optional `scope`.
+- Use `requiresCode` with `PersistenceManager.registerSaveMigration` only when the operations are not enough. Scripts cannot register migrations.
+- Loading never changes the stored save. `upgradeSave` rewrites it atomically. Problems are reported as `missingMigration`, `migrationFailed`, `incompatibleVersion` (the save is newer) or `corruptedData`, and the running game and the save keep their state.
+- Test with a save from the released game, as `tests/integration/fixtures/save_upgrade` does.

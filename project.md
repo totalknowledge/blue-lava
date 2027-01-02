@@ -33,6 +33,10 @@ Launch the executable at the top of the bundle. The Player detects `content/game
 
 Designer’s **Build Options → Include README.md** saves `includeReadme` in `project.json`. By default the build copies a regular, non-symlink `README.md` from the project root if present. Use `bluelavacli build <project> --no-readme` or `--include-readme` to override the choice for one build.
 
+## Saves across versions
+
+Set `persistence.saveVersion` in `manifest.json` and list the steps from older versions under `persistence.migrations`. The Player and the server then open saves from earlier releases of the game, and leave the stored save unchanged if a step is missing or fails. A save from a newer release is refused and never overwritten. The [persistence documentation](https://totalknowledge.github.io/blue-lava/persistence.html#save-versions-and-migrations) lists the operations.
+
 ## Game packages
 
 Choose **Build → Package...** in Designer to make installers and archives from the bundle, or run `bluelavacli package <project> --format deb --format tar.gz`. Pick one or more formats. Designer shows only the details those formats need and saves them under `packaging` in `project.json`. Finished packages go to `dist/` in the project unless you choose another folder. The version comes from the game manifest as `major.minor.patch`. Building also records the Blue Lava version in the cooked manifest as `builtWith`, and packaging adds `packagedWith`.

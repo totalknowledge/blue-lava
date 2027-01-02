@@ -1,0 +1,69 @@
+{
+  "identifier": "harbor",
+  "title": "Harbor",
+  "description": "Version 3.0.0 of the game in ../release. It opens saves of versions 1 and 2.",
+  "version": "3.0.0",
+  "license": "MIT",
+  "packageKind": "game",
+  "supportedEnvironments": ["headless", "client", "server"],
+  "requiredCapabilities": ["bluelava.scene"],
+  "startupDomains": [
+    {
+      "identifier": "bay",
+      "name": "Bay",
+      "stepMode": "fixed",
+      "fixedDeltaNanoseconds": 16666667
+    }
+  ],
+  "startupInstances": [
+    { "domainIdentifier": "bay", "prefabIdentifier": "quay" }
+  ],
+  "session": {
+    "gameplayDomains": ["bay"],
+    "sessionPersistenceScopes": ["campaign"],
+    "defaultSaveScope": "campaign",
+    "allowScriptSessionControl": true
+  },
+  "persistence": {
+    "saveVersion": 3,
+    "migrations": [
+      {
+        "from": 1,
+        "to": 2,
+        "description": "Positions are in metres instead of centimetres, and coins are called money.",
+        "operations": [
+          { "op": "scaleProperty", "component": "bluelava.scene.transform", "property": "translationX", "factor": 0.01 },
+          { "op": "scaleProperty", "component": "bluelava.scene.transform", "property": "translationY", "factor": 0.01 },
+          { "op": "scaleProperty", "component": "bluelava.scene.transform", "property": "translationZ", "factor": 0.01 },
+          { "op": "renameData", "from": "coins", "to": "money" }
+        ]
+      },
+      {
+        "from": 2,
+        "to": 3,
+        "description": "The harbor became the bay, and the keeper's script and prefab have new names.",
+        "operations": [
+          { "op": "renameDomain", "from": "harbor", "to": "bay" },
+          { "op": "renameResource", "from": "pier", "to": "quay" },
+          { "op": "renameScript", "from": "keeper", "to": "harbormaster" },
+          { "op": "renameData", "script": "harbormaster", "from": "errand", "to": "quest" },
+          { "op": "setProperty", "component": "bluelava.scene.material", "property": "baseColorBlue", "value": 0 },
+          { "op": "addData", "key": "reputation", "value": 10 },
+          { "op": "removeData", "key": "season" }
+        ]
+      }
+    ],
+    "defaultActiveScopes": ["campaign"],
+    "scopes": [
+      {
+        "identifier": "campaign",
+        "providerIdentifier": "saves",
+        "authority": "authoritativeServer",
+        "allowScriptRead": true,
+        "allowScriptWrite": true,
+        "allowScriptSave": true,
+        "allowScriptRestore": true
+      }
+    ]
+  }
+}

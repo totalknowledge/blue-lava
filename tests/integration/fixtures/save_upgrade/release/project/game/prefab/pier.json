@@ -1,0 +1,34 @@
+{
+  "identifier": "pier",
+  "displayName": "Pier",
+  "entities": [
+    {
+      "localId": "keeper",
+      "name": "Keeper",
+      "tags": ["person"],
+      "scripts": ["@script:keeper"],
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": { "authority": "gameplay", "translationX": 100.0 }
+        }
+      ],
+      "relationships": [{ "name": "owns", "targetLocalId": "boat" }]
+    },
+    {
+      "localId": "boat",
+      "name": "Boat",
+      "components": [
+        {
+          "typeIdentifier": "bluelava.scene.transform",
+          "properties": { "authority": "gameplay", "translationX": 250.0, "translationY": -50.0 }
+        },
+        {
+          "typeIdentifier": "bluelava.scene.material",
+          "properties": { "baseColorRed": 0.5 }
+        }
+      ]
+    },
+    { "localId": "crate", "name": "Crate" }
+  ]
+}

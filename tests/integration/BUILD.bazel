@@ -12,6 +12,11 @@ filegroup(
     srcs = glob(["fixtures/frontier/**"]),
 )
 
+filegroup(
+    name = "save_upgrade_fixture",
+    srcs = glob(["fixtures/save_upgrade/**"]),
+)
+
 CONTENT_TEST_DEPS = [
     "//application:application",
     "//cooking:bluelava_cooking",
@@ -57,6 +62,7 @@ d_test(
         ":windows_runtime_dlls",
         "//:native_module_test",
         "//tests/integration:frontier_package_fixture",
+        ":save_upgrade_fixture",
         "//player:bluelava-player-dev-headless",
         "//player:bluelava-player-headless",
         # The Players and the server start from their own folders, so their DLLs must be built beside them.

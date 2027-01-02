@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 module bluelava.designer.room_brush_test;
 
-import bluelava.designer.room_brush;
+import bluelava.designer.room;
 import bluelava.player.options : PlayerOptions;
 import bluelava.player.player : runPlayer;
 import bluelava.modules.window.api : WindowRequest;
@@ -9,7 +9,7 @@ import bluelava.core.context : EngineContext, ModuleRegistrationStatus;
 import bluelava.modules.scene.sulfur_provider : sulfurSceneModuleDescriptor;
 import bluelava.modules.physics.sulfur_provider : sulfurPhysicsModuleDescriptor;
 import bluelava.wardrobe.resource : WardrobeResourceProvider;
-import bluelava.designer.projects : writeRoomStroke, readProjectComposition;
+import bluelava.designer.projects : applyRoomStroke, readProjectComposition;
 import bluelava.designer.edit_history;
 import std.file : readText, write, tempDir, remove;
 import std.path : buildPath;
@@ -20,21 +20,11 @@ import std.math : abs;
 
 unittest
 {
-    auto diff = FileState.delta("room","a\nb\nc\nd\n","A\nb\nc\nD\n");
-    assert(diff.changes.length == 2);
-    RoomBrush b;
-    b.direction = -1;
-    b.normal = 2;
-    b.level = 2;
-    b.hit([0,0,5],[0,0,-1]);
-    assert(b.hovering && b.cursor[2] == -2);
-    b = RoomBrush.init;
-    b.resource = "@scene:kit/wall.glb";
+    RoomStroke b;
+    b.scene = "content://@scene:kit/wall.glb";
     b.size = [1, 2, 0.25];
     b.turns = 1;
     assert(b.extent == [0.25,2,1]);
-    b.hit([0.1,8,0.2],[0,0,1]);
-    assert(!b.hovering);
     auto file = buildPath(tempDir(),"room-brush-" ~ thisProcessID.to!string ~ ".json");
     write(file,`{"identifier":"rooms","entities":[{"localId":"world","components":[{"typeIdentifier":"bluelava.scene.instance","properties":{"scene":"content://@scene:world.x3d","rightAxis":1,"upAxis":3,"frontAxis":5,"unitMeters":1.0}}]}]}`);
     scope(exit) remove(file);
@@ -42,14 +32,12 @@ unittest
     foreach (level; [0,2])
     {
         b.level = level;
-        b.stroke = null;
-        b.hit([0.1,8,0.2],[0,-1,0]);
-        b.sample();
-        b.hit([0.1,8,3.2],[0,-1,0]);
-        b.sample();
-        assert(b.stroke.length == 4);
-        assert(writeRoomStroke(file,"world",b,error),error);
-        assert(writeRoomStroke(file,"world",b,error),error);
+        b.points = null;
+        b.sample([0.1,8,0.2]);
+        b.sample([0.1,8,3.2]);
+        assert(b.points.length == 4);
+        assert(applyRoomStroke(file,"world",b,error),error);
+        assert(!applyRoomStroke(file,"world",b,error));
     }
     // Close the other three sides of each level. The upper room uses free spacing.
     foreach (level; [0,2])
@@ -59,15 +47,14 @@ unittest
         foreach (side; 0..3)
         {
             b.turns = side == 0 ? 1 : 0;
-            b.stroke = null;
+            b.points = null;
             foreach (end; [0.0,3.0])
             {
                 double x = side == 0 ? 3 : end;
                 double z = side == 0 ? end : side == 1 ? 0 : 3;
-                b.hit([x,8,z],[0,-1,0]);
-                b.sample();
+                b.sample([x,8,z]);
             }
-            assert(writeRoomStroke(file,"world",b,error),error);
+            assert(applyRoomStroke(file,"world",b,error),error);
         }
     }
     b.turns = 1;
@@ -79,29 +66,22 @@ unittest
     assert(components[1]["properties"]["y"].integer == 2);
     assert(components[2]["properties"]["halfZ"].floating == 0.125);
     assert(components[3]["properties"]["translationZ"].integer == 3);
-    assert(abs(components[3]["properties"]["rotationY"].floating - b.rotation[1]) < 1e-6);
+    assert(abs(components[3]["properties"]["rotationY"].floating - 0.7071067811865476) < 1e-6);
     b.snap = false;
-    b.action = RoomAction.replace;
-    b.turns = 0;
-    b.stroke = [cast(RoomPoint)[0,2,3]];
-    assert(writeRoomStroke(file,"world",b,error),error);
-    auto replaced = parseJSON(readText(file))["entities"].array[8]["components"].array;
-    assert(replaced[1]["properties"]["rotationY"].integer == 0);
-    assert(replaced[3]["properties"]["rotationW"].integer == 1);
-    b.turns = 1;
-    b.resource = "@scene:kit/door.glb";
-    b.stroke = [cast(RoomPoint)[0.04,2,3]];
-    assert(writeRoomStroke(file,"world",b,error),error);
+    b.mode = RoomMode.replace;
+    b.scene = "content://@scene:kit/door.glb";
+    b.points = [cast(Point)[0.04,2,3]];
+    assert(applyRoomStroke(file,"world",b,error),error);
     auto door = parseJSON(readText(file))["entities"].array[8];
     assert(door["localId"].str == entities[8]["localId"].str);
     assert(door["components"][0]["properties"]["scene"].str == "content://@scene:kit/door.glb");
     verifyCookedRoom(readText(file));
     auto history = new EditHistory;
     auto before = captureFiles([file]);
-    b.action = RoomAction.erase;
-    assert(writeRoomStroke(file,"world",b,error),error);
+    b.mode = RoomMode.erase;
+    assert(applyRoomStroke(file,"world",b,error),error);
     assert(parseJSON(readText(file))["entities"].array.length == 24);
-    assert(history.record("Erase",before,true));
+    history.recordStroke("Erase",before);
     assert(history.undo(label,error),error);
     assert(readText(file) == before[0].text);
     assert(history.redo(label,error),error);
@@ -121,12 +101,13 @@ private void verifyCookedRoom(string source)
     mkdirRecurse(buildPath(game,"prefab"));
     scope(exit) rmdirRecurse(root);
     mkdirRecurse(buildPath(game,"scene","kit"));
-    auto metadata = buildPath(game,".bluelava","room-kit","kit");
-    mkdirRecurse(metadata);
-    write(buildPath(metadata,"wall.x3d.json"),`{"size":[1,2,0.25]}`);
-    auto wall = RoomKitItem.read(game,"kit/wall.x3d");
-    assert(wall.size == [1,2,0.25]);
-    assert(wall.thumbnail() != RoomKitItem.init.thumbnail());
+    auto imports = buildPath(game,".bluelava","imports","kit");
+    mkdirRecurse(imports);
+    write(buildPath(imports,"linked.glb.json"),"{}");
+    write(buildPath(imports,"wall.x3d.json"),"{}");
+    write(buildPath(game,"scene","kit","wall.x3d"),"");
+    assert(roomMeshNames(game,[".glb",".x3d"]) == ["kit/linked.glb","kit/wall.x3d"]);
+    rmdirRecurse(imports);
     write(buildPath(root,"project.json"),`{"projectIdentifier":"rooms"}`);
     write(buildPath(game,"manifest.json"),`{"identifier":"rooms","title":"Rooms","version":"1.0.0",` ~
         `"license":"MIT","engineCompatibility":{"minimum":"0.1.0"},"supportedEnvironments":["headless"],"requiredCapabilities":["bluelava.scene","bluelava.physics"],` ~
@@ -163,7 +144,7 @@ private void verifyCookedRoom(string source)
         assert(host.properties.canFind!(p => p.identifier == "upAxis" && p.value.signedValue == 3));
         checkPhysics(provider);
         auto piece = loaded.entities[8];
-        assert(piece.tags.canFind("room-kit") && piece.tags.canFind("plane-normal-y"));
+        assert(piece.tags.canFind("room-kit"));
         assert(piece.components[0].properties.canFind!(p => p.value.stringValue == "content://@scene:kit/door.x3d"));
         assert(piece.components[1].properties.canFind!(p => p.identifier == "y" && p.value.signedValue == 2));
         assert(piece.components[2].properties.canFind!(p => p.identifier == "halfZ" && p.value.floatingValue == 0.125));

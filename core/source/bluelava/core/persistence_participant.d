@@ -148,6 +148,43 @@ struct PersistenceRestoreContext
     EntityReference[string] remappedEntities;
     string[] restoredDomains;
     private bool[string] restoredDomainSet;
+    private bool[string] stagedDomainSet;
+    private bool[string] stagedEntitySet;
+
+    /// Notes that the save being validated contains a domain. Returns false when it already did.
+    bool stageDomain(string domainIdentifier)
+    {
+        if (domainIdentifier in stagedDomainSet) return false;
+        stagedDomainSet[domainIdentifier] = true;
+        return true;
+    }
+
+    /// Notes that the save being validated contains an entity. Returns false when it already did.
+    bool stageEntity(string domainIdentifier, ulong entityIdentifier)
+    {
+        string key = entityMapKey(domainIdentifier, entityIdentifier);
+        if (key in stagedEntitySet) return false;
+        stagedEntitySet[key] = true;
+        return true;
+    }
+
+    /// Whether a domain is in the save being validated or exists already.
+    bool knowsDomain(string domainIdentifier)
+    {
+        Domain domain;
+        return (domainIdentifier in stagedDomainSet) !is null ||
+            (engine !is null && engine.domains().lookup(domainIdentifier, domain));
+    }
+
+    /// Whether an entity is in the save being validated or exists already.
+    bool knowsEntity(string domainIdentifier, ulong entityIdentifier)
+    {
+        if (entityMapKey(domainIdentifier, entityIdentifier) in stagedEntitySet) return true;
+        Domain domain;
+        Entity entity;
+        return engine !is null && engine.domains().lookup(domainIdentifier, domain) &&
+            domain.entities().lookup(entityIdentifier, entity);
+    }
 
     static string entityMapKey(string domainName, ulong persistentEntityId)
     {
@@ -206,7 +243,8 @@ struct PersistenceRestoreContext
 alias PersistenceMigrationFn = bool delegate(uint fromVersion, uint toVersion,
     ref PersistenceEntry[] entries, out string error);
 
-/// Registered schema migration handler for a participant.
+/// Registered schema migration handler for a participant, or for a component type when
+/// `participantIdentifier` is the type's identifier.
 struct PersistenceMigrationHandler
 {
     string participantIdentifier;

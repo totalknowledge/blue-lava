@@ -10,7 +10,7 @@ import bluelava.core.domain : Domain, DomainConfig, DomainLifecycleState, Domain
 import bluelava.core.manifest : GameManifest, SessionManifestConfig, StartupPrefabInstance,
     StartupUiInterface;
 import bluelava.core.module_descriptors : ModuleExecutionEnvironment;
-import bluelava.core.persistence : PersistenceManager;
+import bluelava.core.persistence : PersistenceManager, PreparedRestore;
 import bluelava.core.persistence_model : PersistenceAuthority, PersistenceRecordMetadata,
     PersistenceResult, PersistenceScopeDefinition, PersistenceStatus, PersistenceTriggerKind;
 import bluelava.core.prefab : PrefabInstantiationResult, PrefabStatus;
@@ -1153,26 +1153,23 @@ final class GameSessionManager
         }
         res.scopeIdentifier = scopeId;
 
-        // Pre-flight inspection before tearing down the currently running gameplay session.
-        PersistenceRecordMetadata meta;
-        string inspectErr;
-        PersistenceStatus inspectSt = engine.persistence().inspectSave(
-            scopeId, saveIdentifier, meta, inspectErr, opts.instanceKey);
-        if (inspectSt != PersistenceStatus.success)
+        // Read, migrate and validate the save before closing the running gameplay session, so that a
+        // save that cannot be loaded leaves the session as it is.
+        PreparedRestore prepared;
+        PersistenceResult prepareRes = engine.persistence().prepareRestore(
+            scopeId, saveIdentifier, prepared, opts.instanceKey, opts.policyIdentifier);
+        if (prepareRes.ok() && prepared.isMissing())
         {
-            res.status = inspectSt == PersistenceStatus.notFound
+            prepareRes.status = PersistenceStatus.notFound;
+            prepareRes.error = "Saved game '" ~ saveIdentifier ~ "' does not exist";
+        }
+        if (!prepareRes.ok())
+        {
+            res.status = prepareRes.status == PersistenceStatus.notFound
                 ? SessionStatus.noSavedGame : SessionStatus.persistenceError;
             res.state = currentState;
-            res.persistenceStatus = inspectSt;
-            res.error = inspectErr.length != 0 ? inspectErr : inspectSt.to!string;
-            return finishResult(res, currentState);
-        }
-        if (!meta.complete)
-        {
-            res.status = SessionStatus.persistenceError;
-            res.state = currentState;
-            res.persistenceStatus = PersistenceStatus.corruptedData;
-            res.error = "Saved game '" ~ saveIdentifier ~ "' is incomplete";
+            res.persistenceStatus = prepareRes.status;
+            res.error = prepareRes.error.length != 0 ? prepareRes.error : prepareRes.status.to!string;
             return finishResult(res, currentState);
         }
 
@@ -1200,8 +1197,7 @@ final class GameSessionManager
 
         // Restore persisted scope state (domains, entities, components, relationships, systems,
         // capabilities, and game data) through Core's existing PersistenceManager.
-        PersistenceResult restoreRes = engine.persistence().restoreScope(
-            scopeId, saveIdentifier, opts.instanceKey, opts.policyIdentifier);
+        PersistenceResult restoreRes = engine.persistence().restorePrepared(prepared);
         res.persistenceStatus = restoreRes.status;
         if (!restoreRes.ok())
         {

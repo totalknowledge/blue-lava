@@ -3414,18 +3414,7 @@ final class SulfurUiModule : EngineModule, ScriptBindingProvider, ModuleLifecycl
         native.parent_id = item.parentId;
         native.value = item.value;
         native.text = item.text.toStringz;
-        enum inlineSvg = "inline-svg:";
-        if (item.icon.length > inlineSvg.length && item.icon[0..inlineSvg.length] == inlineSvg)
-        {
-            auto svg = item.icon[inlineSvg.length..$];
-            sulfur_svg* doc;
-            if (sulfur_svg_load_memory(cast(const(ubyte)*)svg.ptr, svg.length, &doc) == SULFUR_STATUS_SUCCESS)
-            {
-                control.ownedSvgs ~= doc;
-                native.icon = doc;
-            }
-        }
-        else native.icon = loadOwnedSvg(control, item.icon);
+        native.icon = loadOwnedSvg(control, item.icon);
         native.extent = item.extent;
         native.flags = item.flags;
         return native;
