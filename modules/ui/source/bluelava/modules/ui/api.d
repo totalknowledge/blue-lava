@@ -524,6 +524,8 @@ struct UiTextFieldConfig
     UiTextPurpose purpose = UiTextPurpose.general;
     uint hints;
     bool password;
+    /// Global input actions own undo and redo for this field.
+    bool documentHistory;
 }
 
 // -----------------------------------------------------------------------------

@@ -2718,6 +2718,7 @@ private UiControlDescription scriptPage()
         minHeight: 180,
     };
     editor.textField.multiline = true;
+    editor.textField.documentHistory = true;
     editor.textField.wrap = UiTextWrap.none;
     editor.textField.placeholder = "Script source";
 
