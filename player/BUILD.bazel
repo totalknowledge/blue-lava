@@ -294,12 +294,16 @@ d_test(
 # Exercise authored rooms through the same headless providers as Player.
 d_test(
     name = "room_player_test",
-    srcs = HEADLESS_PROVIDER_SRCS + ["//designer:source/bluelava/designer/room_test.d"],
+    srcs = HEADLESS_PROVIDER_SRCS + [
+        "//designer:source/bluelava/designer/room_test.d",
+        "source/bluelava/player/mesh_player_test.d",
+    ],
     imports = ["source"],
     versions = ["RoomPlayerTest"] + NETWORK_VERSIONS,
     deps = [
         ":player",
         "//designer:designer",
+        "//modules/scene:mesh_fixture",
         "//cooking:bluelava_cooking",
     ] + HEADLESS_PROVIDER_DEPS + EMBED_ADAPTERS + NETWORK_DEPS,
     data = HEADLESS_RUNFILES + NETWORK_RUNFILES,

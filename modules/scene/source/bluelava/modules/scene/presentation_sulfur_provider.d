@@ -1025,6 +1025,11 @@ final class SulfurScenePresentationModule : EngineModule, ModuleLifecycle, Scene
         }
         command.shadow_atlas_size = effectiveShadowAtlas;
         uint camera = cameraOccurrence(presentation.nativeInstance, presentation.description.camera);
+        // Shared instances can be drawn by several cameras in a single frame.
+        sulfur_scene_camera_pose pose;
+        if (sulfur_scene_instance_camera_pose(presentation.nativeInstance, camera,
+            cast(float) extent.width / cast(float) extent.height, &pose) == SULFUR_STATUS_SUCCESS)
+            scene.prepareDetails(presentation.instance, pose);
         status = sulfur_graphics_scene_camera_prepare(presentation.nativeInstance, camera,
             cast(float) extent.width / cast(float) extent.height, &command.camera);
         if (status != SULFUR_STATUS_SUCCESS)

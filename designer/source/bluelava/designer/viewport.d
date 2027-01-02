@@ -1236,6 +1236,12 @@ final class SulfurDomainViewport : DomainViewport, NavigationPainter, RoomPainte
         return authored.length != 0 ? authored : "unnamed";
     }
 
+    string meshStatus(size_t entity)
+    {
+        auto reference = entity in entities;
+        return reference is null || sceneAccess is null ? null : sceneAccess.meshStatus(*reference);
+    }
+
     void frameSelection()
     {
         if (instance is null)

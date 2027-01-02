@@ -8060,6 +8060,14 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     void pollInput()
     {
         tickTimeline();
+        if (viewport !is null && selectedNode < composition.nodes.length &&
+            composition.nodes[selectedNode].name == "bluelava.scene.mount")
+        {
+            string status = viewport.meshStatus(compositionEntity(composition, selectedNode));
+            if (fieldText(modelerDetailsIdentifier) != status)
+                setField(modelerDetailsIdentifier, status);
+            cast(void) ui.setVisible(ui.findControl(modelerDetailsIdentifier), status.length != 0);
+        }
         flowPanel.poll();
         checkNavigationSource();
         bool menuOpen = ui.isDropdownOpen(ui.findControl(buildMenuIdentifier));
