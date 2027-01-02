@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Bryan Patrick Coleman
 
-/// Reads the live instances of a running game. It never changes them.
+/// Reads the live instances and domain clocks of a running game. It never changes them.
 module bluelava.player.development.inspector;
 
 import bluelava.core.component : ComponentStatus;
 import bluelava.core.context;
+import bluelava.core.domain_types : DomainLifecycleState, DomainStepMode;
 import bluelava.core.entity_model : Entity, EntityLifecycleState;
+import bluelava.player.development.contacts : PhysicsSnapshot, PhysicsWatch;
+import bluelava.core.types : componentIdentifierOf;
+import bluelava.modules.physics.api : RigidBodyComponent;
+import bluelava.player.development.editing : editText, liveBodyValue, whyFixed;
 import std.algorithm.searching : canFind;
 import std.array : appender;
 import std.conv : to;
@@ -40,14 +45,28 @@ struct DomainRow
     ulong id;
     string identifier;
     string state;
+    DomainStepMode mode;
+    bool running;
     ulong simulatedNanoseconds;
+    /// Completed updates: steps of a fixed domain, ticks of the others.
+    ulong updates;
+    /// The length of one step, or the least time between two ticks. 0 when its owner decides.
+    ulong updateNanoseconds;
+    double timeScale;
     InstanceRow[] instances;
 }
 
 struct PropertyRow
 {
+    string identifier;
     string name;
     string value;
+    /// Why the value cannot be changed while the game runs, or null when it can.
+    string fixedBecause;
+    /// The exact value, as the editor starts with it.
+    string input;
+    /// What the editor accepts, such as `a number` or the names of an enumeration.
+    string accepts;
 }
 
 struct ComponentRow
@@ -68,6 +87,7 @@ struct InstanceDetails
     string[] scripts;
     bool active;
     ComponentRow[] components;
+    PhysicsSnapshot physics;
 }
 
 /// Every domain with its live instances, in the order they were created.
@@ -80,7 +100,14 @@ DomainRow[] inspectDomains(EngineContext context)
         row.id = domain.id();
         row.identifier = domain.identifier();
         row.state = domain.state().to!string;
+        row.mode = domain.stepMode();
+        row.running = domain.state() == DomainLifecycleState.running;
         row.simulatedNanoseconds = domain.elapsedSimulationNanoseconds();
+        row.updates = domain.completedUpdates();
+        auto config = domain.config();
+        row.updateNanoseconds = row.mode == DomainStepMode.fixed ? config.fixedDeltaNanoseconds
+            : row.mode == DomainStepMode.variable ? config.updateIntervalNanoseconds : 0;
+        row.timeScale = domain.timeScale();
         foreach (entity; domain.entities().enumerate())
         {
             if (entity is null || entity.state() == EntityLifecycleState.destroyed)
@@ -94,7 +121,7 @@ DomainRow[] inspectDomains(EngineContext context)
 }
 
 /// The components and current values of one instance. False when it no longer exists.
-bool inspectInstance(EngineContext context, InstanceKey key, out InstanceDetails details)
+bool inspectInstance(EngineContext context, InstanceKey key, PhysicsWatch physics, out InstanceDetails details)
 {
     foreach (domain; context.domains().enumerate())
     {
@@ -111,6 +138,8 @@ bool inspectInstance(EngineContext context, InstanceKey key, out InstanceDetails
         details.tags = entity.tags();
         details.scripts = entity.scripts().dup;
         details.active = entity.state() == EntityLifecycleState.active;
+        if (physics !is null)
+            details.physics = physics.inspect(domain, entity);
         foreach (typeIdentifier; domain.components().componentTypes(key.entity))
         {
             ComponentRow component;
@@ -123,10 +152,33 @@ bool inspectInstance(EngineContext context, InstanceKey key, out InstanceDetails
                 foreach (property; type.properties)
                 {
                     PropertyValue value;
-                    const bool read = property.readable && domain.components().getProperty(key.entity, typeIdentifier,
-                        property.identifier, value) == ComponentStatus.success;
-                    component.properties ~= PropertyRow(property.name,
-                        read ? describeValue(value) : "(not readable)");
+                    PropertyRow row;
+                    row.identifier = property.identifier;
+                    row.name = property.name;
+                    if (property.readable && domain.components().getProperty(key.entity, typeIdentifier,
+                            property.identifier, value) == ComponentStatus.success)
+                    {
+                        row.value = describeProperty(property, value);
+                        row.input = editText(property, value);
+                        row.fixedBecause = whyFixed(context, domain, entity, type, property);
+                        row.accepts = accepted(property);
+                        double live;
+                        if (typeIdentifier == componentIdentifierOf!RigidBodyComponent && physics !is null &&
+                            details.physics.missing is null &&
+                            liveBodyValue(property.identifier, details.physics.state, live))
+                        {
+                            // The component keeps what was set. Physics moves the body on from there.
+                            value.floatingValue = live;
+                            row.input = editText(property, value);
+                            row.value ~= " (set), " ~ describeProperty(property, value) ~ " now";
+                        }
+                    }
+                    else
+                    {
+                        row.value = "(not readable)";
+                        row.fixedBecause = "Its module does not let it be read.";
+                    }
+                    component.properties ~= row;
                 }
             }
             details.components ~= component;
@@ -134,6 +186,55 @@ bool inspectInstance(EngineContext context, InstanceKey key, out InstanceDetails
         return true;
     }
     return false;
+}
+
+private string describeProperty(const PropertyDescriptor property, const PropertyValue value)
+{
+    if (value.kind == PropertyValueKind.enumeration)
+        foreach (member; property.members)
+            if (member.value == value.signedValue)
+                return member.name;
+    return describeValue(value);
+}
+
+private string accepted(const PropertyDescriptor property)
+{
+    string range;
+    if (property.hasMinimum)
+        range ~= ", at least " ~ property.minimum.to!string;
+    if (property.hasMaximum)
+        range ~= ", at most " ~ property.maximum.to!string;
+    switch (property.valueKind)
+    {
+    case PropertyValueKind.boolean:
+        return "true or false";
+    case PropertyValueKind.signedInteger:
+        return "a whole number" ~ range;
+    case PropertyValueKind.unsignedInteger:
+        return "a whole number from 0" ~ range;
+    case PropertyValueKind.floatingPoint:
+        return "a number" ~ range;
+    case PropertyValueKind.enumeration:
+        string names;
+        foreach (member; property.members)
+            names ~= (names.length == 0 ? "" : ", ") ~ member.name;
+        return names;
+    default:
+        return "text";
+    }
+}
+
+/// The name of an instance that another one touched, which can be gone by now.
+string nameInstance(EngineContext context, InstanceKey key)
+{
+    foreach (domain; context.domains().enumerate())
+    {
+        Entity entity;
+        if (domain.id() == key.domain && domain.entities().lookup(key.entity, entity) && entity !is null &&
+            entity.generation() == key.generation)
+            return instanceName(entity);
+    }
+    return null;
 }
 
 private string instanceName(Entity entity)

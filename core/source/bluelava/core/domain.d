@@ -28,6 +28,7 @@ final class Domain
     private ulong simulationNanoseconds;
     private ulong fixedAccumulatorNanoseconds;
     private ulong variableAccumulatorNanoseconds;
+    private ulong completedUpdateCount;
     private ModuleRegistry moduleRegistry;
     private void*[string] moduleState;
     private string[] initializedModules;
@@ -92,6 +93,9 @@ final class Domain
     ulong elapsedRealNanosecondsValue() const { return elapsedRealNanoseconds; }
     ulong fixedRemainderNanoseconds() const { return fixedAccumulatorNanoseconds; }
     ulong variableRemainderNanoseconds() const { return variableAccumulatorNanoseconds; }
+    /// How many updates of this domain have completed since it was created. Time alone cannot tell, because
+    /// variable updates differ in length. An update that still runs is not counted.
+    ulong completedUpdates() const { return completedUpdateCount; }
     double timeScale() const { return configuration.timeScale; }
     ulong maxElapsedNanoseconds() const { return configuration.maxElapsedNanoseconds; }
     uint maxFixedSteps() const { return configuration.maxFixedSteps; }
@@ -521,6 +525,7 @@ final class Domain
                 return false;
             }
         }
+        ++completedUpdateCount;
         return true;
     }
 

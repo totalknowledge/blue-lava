@@ -512,11 +512,11 @@ unittest
     assert((projectMenu.dropdownItems[3].flags & UiDropdownItemFlag.disabled) != 0);
     assert((projectMenu.dropdownItems[4].flags & UiDropdownItemFlag.disabled) != 0);
     auto edit = findDescription(root, editMenuIdentifier);
-    assert(edit !is null && edit.dropdownItems.length == 4);
-    foreach (index, label; ["Cut", "Copy", "Paste", "Select all"])
+    assert(edit !is null && edit.dropdownItems.length == 6);
+    foreach (index, label; ["Undo", "Redo", "Cut", "Copy", "Paste", "Select all"])
     {
         assert(edit.dropdownItems[index].label == label, label);
-        assert(edit.dropdownItems[index].shortcut == ["Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+A"][index], label);
+        assert(edit.dropdownItems[index].shortcut == ["Ctrl+Z", "Ctrl+Y", "Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+A"][index], label);
         assert((edit.dropdownItems[index].flags & UiDropdownItemFlag.disabled) != 0, label);
     }
     foreach (identifier; [statusIdentifier, inputStatusIdentifier, scriptHandlerStatusIdentifier,
@@ -648,6 +648,7 @@ unittest
         tiers.children[2].text == "Embedded / X3D");
     assert(findDescription(root, "designer.script.trust").placement.width.value > 280);
     assert(findDescription(root, scriptEditorIdentifier).textField.multiline);
+    assert(findDescription(root, scriptEditorIdentifier).textField.documentHistory);
 
     auto created = findDescription(root, newDialogIdentifier);
     assert(created.kind == UiControlKind.modal);
@@ -1407,7 +1408,7 @@ unittest
     controller.onUiEvent(menuEvent(buildRunOverlayItem));
     assert(runner.started.canFind(["--designer-overlay", "--designer-link"]));
     assert(!ui.visible[runLiveIdentifier]);
-    controller.appendOutput("cooked\n\x1e{\"kind\":\"started\",\"version\":1,\"overlay\":true}\n");
+    controller.appendOutput("cooked\n\x1e{\"kind\":\"started\",\"version\":1,\"overlay\":true,\"run\":\"one\"}\n");
     assert(ui.visible[runLiveIdentifier]);
     assert(ui.texts[logIdentifier].canFind("cooked") && !ui.texts[logIdentifier].canFind("started"));
     assert(runner.sent.length == 1 && runner.sent[0].canFind("fish.js"));
@@ -1434,10 +1435,69 @@ unittest
     controller.onUiEvent(buttonEvent(runProfile ~ "previous"));
     assert(runner.sent[$-1].canFind("framePrevious"));
 
+    // Live instances are listed only while they are shown. An edit names the instance and the run it was chosen in.
+    assert(!runner.sent.canFind!(line => line.canFind("inspect")));
+    controller.onUiEvent(buttonEvent(runInspect ~ "toggle"));
+    assert(ui.visible[runInspect ~ "panel"] && runner.sent[$ - 1].canFind(`"on":true`));
+    controller.appendOutput("\x1e" ~ `{"kind":"instances","more":0,"domains":[{"domain":2,"text":"level  (2)",` ~
+        `"instances":[{"entity":7,"generation":3,"text":"Crate  #7"},{"entity":8,"generation":1,"text":"Crate  #8"}]}]}` ~
+        "\n");
+    void choose(string list, string text)
+    {
+        UiEvent chosen;
+        chosen.kind = UiEventKind.collectionSelectionChanged;
+        chosen.controlIdentifier = runInspect ~ list;
+        foreach (id; ui.itemsByControl[chosen.controlIdentifier])
+            if (ui.items[id].text == text)
+                chosen.itemId = id;
+        assert(chosen.itemId != 0, text);
+        controller.onUiEvent(chosen);
+    }
+    string inspection(ulong entity, string mass, string applied, string message)
+    {
+        return "\x1e" ~ `{"kind":"inspection","domain":2,"entity":` ~ entity.to!string ~ `,"generation":3,` ~
+            `"title":"Crate  #7","clock":"level: fixed clock","rows":[{"id":900001,"parent":0,"text":"Body",` ~
+            `"branch":true},{"id":900002,"parent":900001,"text":"mass: ` ~ mass ~ `","branch":false,` ~
+            `"component":"body","property":"mass","title":"Body mass","hint":"Enter a number.","input":"` ~ mass ~
+            `","editable":true},{"id":900003,"parent":900001,"text":"mesh: box","branch":false,"component":"body",` ~
+            `"property":"mesh","title":"Body mesh","hint":"Read-only.","input":"box","editable":false}],` ~
+            `"editedComponent":"body","editedProperty":"mass","editApplied":` ~ applied ~ `,"editMessage":"` ~
+            message ~ "\"}\n";
+    }
+    choose("instances", "Crate  #7");
+    assert(runner.sent[$ - 1].canFind(`"select"`) && runner.sent[$ - 1].canFind(`"entity":7`) &&
+        runner.sent[$ - 1].canFind(`"run":"one"`));
+    controller.appendOutput(inspection(7, "1", "false", ""));
+    assert(ui.texts[runInspect ~ "clock"] == "level: fixed clock" && !ui.visible[runInspect ~ "edit"]);
+    choose("values", "mesh: box");
+    assert(!ui.visible[runInspect ~ "value"] && ui.texts[runInspect ~ "hint"] == "Read-only.");
+    const size_t before = runner.sent.length;
+    controller.onUiEvent(buttonEvent(runInspect ~ "apply"));
+    assert(runner.sent.length == before);
+    choose("values", "mass: 1");
+    assert(ui.visible[runInspect ~ "value"] && ui.texts[runInspect ~ "value"] == "1");
+    ui.texts[runInspect ~ "value"] = "-4";
+    controller.onUiEvent(buttonEvent(runInspect ~ "apply"));
+    assert(runner.sent[$ - 1].canFind(`"edit"`) && runner.sent[$ - 1].canFind(`"text":"-4"`) &&
+        runner.sent[$ - 1].canFind(`"generation":3`));
+    controller.appendOutput(inspection(7, "1", "false", "mass was not changed."));
+    assert(ui.texts[runInspect ~ "result"] == "mass was not changed." && ui.texts[runInspect ~ "value"] == "-4");
+    controller.appendOutput(inspection(7, "4", "true", "mass is now 4."));
+    assert(ui.texts[runInspect ~ "value"] == "4");
+    // A line without a value closes the editor, and so does another instance.
+    choose("values", "Body");
+    assert(!ui.visible[runInspect ~ "edit"]);
+    choose("values", "mass: 4");
+    assert(ui.visible[runInspect ~ "edit"]);
+    controller.appendOutput(inspection(8, "1", "false", ""));
+    assert(!ui.visible[runInspect ~ "edit"]);
+
     // The state goes with the run, and the project keeps its files.
     runner.running = false;
     controller.buildFinished(0);
     assert(!ui.visible[runLiveIdentifier]);
+    assert(!ui.visible[runInspect ~ "panel"] && ui.itemsByControl[runInspect ~ "instances"].length == 0 &&
+        ui.itemsByControl[runInspect ~ "values"].length == 0);
     ui.values[headlessIdentifier] = 1;
     runner.started = null;
     controller.onUiEvent(menuEvent(buildRunOverlayItem));
@@ -2446,6 +2506,73 @@ unittest
     assert(ui.texts[scriptDetailsIdentifier].canFind("Language: X3D."));
     assert(ui.chosenTab == scriptTrustEmbeddedTabIdentifier);
     assert(ui.texts[scriptTrustContextIdentifier].canFind("Embedded / X3D"));
+
+    // Switching back restores the unsaved buffer. Selection motion alone adds no edit.
+    controller.onUiEvent(buttonEvent(moduleScriptIdentifier));
+    controller.onUiEvent(buttonEvent(flowScriptsIdentifier));
+    opened.itemId = scriptId;
+    controller.onUiEvent(opened);
+    assert(ui.texts[scriptEditorIdentifier] == "// edited\n");
+    ui.fieldEdits[scriptEditorIdentifier] = UiTextEdit.paste;
+    void sendScriptEvent(UiEventKind kind, string identifier, ulong item = 0)
+    {
+        UiEvent event;
+        event.kind = kind;
+        event.controlIdentifier = identifier;
+        event.control = ui.findControl(identifier);
+        event.itemId = item;
+        controller.onUiEvent(event);
+    }
+    sendScriptEvent(UiEventKind.focusGained, scriptEditorIdentifier);
+    void changeText(string text, size_t anchor, size_t caret)
+    {
+        ui.texts[scriptEditorIdentifier] = text;
+        ui.textSelections[scriptEditorIdentifier] = [anchor, caret];
+        controller.onUiEvent(edited);
+    }
+    changeText("abc", 3, 3);
+    ui.textSelections[scriptEditorIdentifier] = [3, 1];
+    sendScriptEvent(UiEventKind.textSelectionChanged, scriptEditorIdentifier);
+    changeText("aPasted", 7, 7);
+    controller.onUiEvent(buttonEvent(scriptSaveIdentifier));
+    assert(!ui.enabled[scriptSaveIdentifier]);
+    changeText("a", 1, 1);
+    sendScriptEvent(UiEventKind.focusLost, scriptEditorIdentifier);
+    sendScriptEvent(UiEventKind.focusGained, editMenuIdentifier);
+    assert(ui.dropdownEnabled[editMenuIdentifier] == ["Undo", "Paste"]);
+    sendScriptEvent(UiEventKind.dropdownAction, editMenuIdentifier, editUndoItem);
+    assert(ui.texts[scriptEditorIdentifier] == "aPasted" && !ui.enabled[scriptSaveIdentifier]);
+    assert(ui.textSelections[scriptEditorIdentifier] == [7, 7]);
+    InputActionState key;
+    key.phase = InputActionPhase.pressed;
+    key.action = "designer.edit.undo";
+    sendScriptEvent(UiEventKind.focusGained, scriptEditorIdentifier);
+    controller.onInputAction(key);
+    assert(ui.texts[scriptEditorIdentifier] == "abc" && ui.enabled[scriptSaveIdentifier]);
+    assert(ui.textSelections[scriptEditorIdentifier] == [3, 1]);
+    assert(readText(buildPath(project, "project", "game", "script", "src", "start.d")) == "aPasted");
+    sendScriptEvent(UiEventKind.focusGained, editMenuIdentifier);
+    assert(ui.dropdownEnabled[editMenuIdentifier] == ["Undo", "Redo", "Paste"]);
+    sendScriptEvent(UiEventKind.dropdownAction, editMenuIdentifier, editRedoItem);
+    assert(!ui.enabled[scriptSaveIdentifier]);
+    changeText("branch", 6, 6);
+    assert(!controller.redo());
+    opened.itemId = sceneId;
+    controller.onUiEvent(opened);
+    assert(!controller.undo());
+    opened.itemId = scriptId;
+    controller.onUiEvent(opened);
+    assert(ui.texts[scriptEditorIdentifier] == "branch" && controller.undo());
+    assert(ui.texts[scriptEditorIdentifier] == "aPasted");
+    ui.fieldEdits[scriptHandlerNameIdentifier] = UiTextEdit.paste;
+    sendScriptEvent(UiEventKind.focusGained, scriptHandlerNameIdentifier);
+    key.action = "designer.edit.redo";
+    controller.onInputAction(key);
+    assert(ui.texts[scriptEditorIdentifier] == "aPasted");
+
+    sendScriptEvent(UiEventKind.focusGained, scriptEditorIdentifier);
+    controller.onInputAction(key);
+    assert(ui.texts[scriptEditorIdentifier] == "branch");
 
     // New Script flow from an empty project: validate, refuse overwrite, create, edit, save, reopen.
     string emptyRoot = scratchDirectory("empty-script-project");
@@ -4359,7 +4486,10 @@ unittest
         {"localId": "crate", "name": "Crate", "components": [
             {"typeIdentifier": "bluelava.scene.mount", "properties": {"scene": "content://@scene:designer/box.x3d"}},
             {"typeIdentifier": "bluelava.scene.transform", "properties": {"authority": "gameplay", "translationY": 3}}],
-            "relationships": [{"name": "bluelava.scene.host", "targetLocalId": "world"}]}]}`);
+            "relationships": [{"name": "bluelava.scene.host", "targetLocalId": "world"}]},
+        {"localId": "walker", "name": "Walker", "components": [
+            {"typeIdentifier": "bluelava.physics.body", "properties": {"motion": 1, "y": 0.5}},
+            {"typeIdentifier": "bluelava.physics.collider", "properties": {"shape": 0, "radius": 0.5}}]}]}`);
 
     string error;
     auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
@@ -4474,6 +4604,12 @@ unittest
     openDesigner();
     auto composition = readProjectComposition(project);
     assert(physicsProblems(composition).length == 0, physicsProblems(composition).to!string);
+
+    // Walker, a dynamic body without a transform, runs as it is. With a transform it needs physics authority.
+    assert(writeTransformAuthority(prefabPath, "crate", "gameplay", error), error);
+    assert(physicsProblems(readProjectComposition(project)).canFind!(problem =>
+        problem.canFind("Crate is a dynamic body")));
+    assert(writeTransformAuthority(prefabPath, "crate", "physics", error), error);
 
     // A collider with no body is reported before Run.
     selectRow("Crate");
@@ -7154,6 +7290,19 @@ unittest
     input.dispatch("designer.canvas.delete");
     assert(controller.openInterface().nodes.length == 3);
     assert(controller.openInterface().findIdentifier("second-copy") == size_t.max);
+
+    // Script commands with no active document leave the canvas deletion on its own stack.
+    assert(input.registeredActions["designer.edit.undo"].allowDuringTextInput);
+    assert(input.registeredActions["designer.edit.redo"].allowDuringTextInput);
+    controller.onUiEvent(buttonEvent(moduleScriptIdentifier));
+    controller.onUiEvent(buttonEvent(flowScriptsIdentifier));
+    input.dispatch("designer.edit.undo");
+    assert(controller.openInterface().nodes.length == 3);
+    controller.onUiEvent(buttonEvent(moduleDesignerIdentifier));
+    input.dispatch("designer.edit.undo");
+    assert(controller.openInterface().nodes.length == 4);
+    input.dispatch("designer.edit.redo");
+    assert(controller.openInterface().nodes.length == 3);
 
     foreach (key; ["c", "v"])
     {

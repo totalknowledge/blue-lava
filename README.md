@@ -377,7 +377,7 @@ The development CLI accepts one domain ID or UI definition ID per run. For examp
 ./bin/bluelavacli run examples/platformer
 ```
 
-The Player starts the persistent menu domains and the requested gameplay domain with its prefabs. A screen uses its startup instance or definition and any domains named by its bindings. Give the screen a `domainIdentifier` when its controls depend on a level. Interface playtests require a window. Choose a domain instead if the same interface has multiple startup instances. Playtest targets cannot be combined with save restoration or `--new-game`.
+The Player starts the persistent menu domains and the requested gameplay domain with its prefabs. Screens that belong to no domain open first, as in a normal launch, so the scripts of a level can find them as they start. A screen uses its startup instance or definition and any domains named by its bindings. Give the screen a `domainIdentifier` when its controls depend on a level. Interface playtests require a window. Choose a domain instead if the same interface has multiple startup instances. Playtest targets cannot be combined with save restoration or `--new-game`.
 
 ### Run a local multiplayer test
 
@@ -435,11 +435,17 @@ Choose **Run with Designer Overlay** from the Build menu, or add `--designer-ove
 **F10** hides the panel and shows it again. Clicks on the panel, and typing in its text fields and lists, do not reach the game.
 
 - **Pause**, **Step simulation** and **Resume** control every domain. One step advances each running domain by exactly one update, and nothing moves between steps.
-- **Instances** lists the live entities of each domain. Select one to see its source prefab, where that is known, and its component values. Everything is read only.
+- **Instances** lists the live entities of each domain. Select a domain to see its clock, or an instance to see its source prefab, where that is known, its physics and its component values. Select a value to change it.
 - **Scripts** shows the source of the loaded scripts. Check a line to stop there. A stopped script shows its call stack, its locals and the variables of the script, and **Step into**, **Step over** and **Continue script** move it on. These buttons step the script. **Step simulation** steps the game.
 - **Profile** measures frames from **Start capture** to **Stop capture**. Click a bar to see that frame and how it differs from the one before. **Export capture** writes the frames to `build/profile/` in the project as JSON.
 
-A run that Designer started also shows its state and the same controls under Designer's page buttons. In **Flow Editor → All scripts**, **Toggle breakpoint** sets or clears a breakpoint on the line of the caret, before or during the run. Designer forgets breakpoints when it closes or opens another project.
+The clock of a domain shows its mode, its simulation time and its current step or tick, and says whether **Pause** and **Step simulation** affect it. A domain with a manual clock moves only when the game advances it, so **Step simulation** does not.
+
+**Physics body, live** shows where the body is now, how fast it moves and whether it sleeps. Its collider comes from the component's settings. **Interactions in step** lists the contacts, collisions and triggers that physics reported for the instance in the last completed step, with the other instance, points and normals. A normal points away from the selected instance. The list stays as it is while the game is paused and follows the next step.
+
+Type a value and press **Apply** or Enter to change the selected instance in the running game. The change does not advance time, and the next step uses it. While the game runs, it takes effect before the next tick. The overlay then shows the value that the instance holds, or why the change was refused. For the position, rotation and velocity of a body, the value in the field is the live one. A script or the simulation can change any value again in the next step. Values marked **(fixed)** cannot change here, and the overlay says why. Nothing is written to the project, other instances of the prefab keep their values, and the next run starts from the project again.
+
+A run that Designer started also shows its state and the same controls under Designer's page buttons. **Inspect** opens the same list of instances, clocks, physics and values there. In **Flow Editor → All scripts**, **Toggle breakpoint** sets or clears a breakpoint on the line of the caret, before or during the run. Designer forgets breakpoints when it closes or opens another project.
 
 Breakpoints work in JavaScript that runs in the Player's own process. Python, Java, WebAssembly and sandboxed scripts run as usual, and the overlay says why they cannot stop. Sulfur does not report graphics card timings, so the profile shows them as unavailable. Sound goes on while the game is paused.
 

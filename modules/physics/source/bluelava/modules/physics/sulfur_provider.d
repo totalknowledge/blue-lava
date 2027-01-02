@@ -6,7 +6,7 @@ module bluelava.modules.physics.sulfur_provider;
 import bluelava.core.scripting : ScriptBindingProvider, ScriptBindings, ScriptingConfig;
 import bluelava.modules.physics.script : ScriptPhysicsApi, physicsScriptEvents;
 import bluelava.core.context : EngineContext;
-import bluelava.core.development : ProfileScope, ProfileSection;
+import bluelava.core.development : ComponentSettings, ProfileScope, ProfileSection;
 import bluelava.core.component_pool : ComponentLifecycleEvent, ComponentLifecycleEventKind, componentLifecycleEventType;
 import bluelava.core.domain : Domain;
 import bluelava.core.entity_model : Entity, EntityReference, EntityLifecycleState,
@@ -350,7 +350,7 @@ version (BlueLavaPhysicsScene)
     }
 }
 
-private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, ModuleLifecycle, DomainModule, PhysicsCapability, PersistenceParticipant
+private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, ModuleLifecycle, DomainModule, PhysicsCapability, PersistenceParticipant, ComponentSettings
 {
     private struct PendingBodyRestore
     {
@@ -1387,6 +1387,36 @@ private final class SulfurPhysicsModule : EngineModule, ScriptBindingProvider, M
         }
         result = nearest;
         return PhysicsStatus.success;
+    }
+
+    // --- ComponentSettings ---
+
+    override bool usesComponent(string typeIdentifier)
+    {
+        foreach (T; AliasTypes)
+            if (typeIdentifier == componentIdentifierOf!T)
+                return true;
+        return false;
+    }
+
+    override string takeComponents(EntityReference entity)
+    {
+        auto world = worldFor(entity.domainIdentifier);
+        Entity live;
+        if (world is null || world.domain.contextId() != entity.contextIdentifier ||
+            !world.domain.entities().lookup(entity.entityIdentifier, live) || live.reference() != entity)
+            return "The entity is not in a physics world.";
+        auto components = world.domain.components();
+        auto definition = components.get!RigidBodyComponent(entity);
+        // The next update skips these as well.
+        if (live.state() != EntityLifecycleState.active || definition is null ||
+            (definition.authoredBody.length == 0 && !components.has!ColliderComponent(entity)))
+            return null;
+        if (!synchronizeBody(world, entity))
+            return "Physics cannot use this value for a live body.";
+        if (entity.entityIdentifier in world.bodies && !synchronizeJoint(world, live))
+            return "Physics cannot use this value for the constraint.";
+        return null;
     }
 
     // --- PersistenceParticipant ---

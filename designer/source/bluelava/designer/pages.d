@@ -123,6 +123,7 @@ enum runContinueIdentifier = "designer.run.continue";
 enum runStepIntoIdentifier = "designer.run.step-into";
 enum runStepOverIdentifier = "designer.run.step-over";
 enum runProfile = "designer.run.profile.";
+enum runInspect = "designer.run.inspect.";
 enum runCaptureIdentifier = "designer.run.capture";
 enum runStopIdentifier = "designer.run.stop";
 enum designerCanvasStatusIdentifier = "designer.ui.canvas.status";
@@ -2717,6 +2718,7 @@ private UiControlDescription scriptPage()
         minHeight: 180,
     };
     editor.textField.multiline = true;
+    editor.textField.documentHistory = true;
     editor.textField.wrap = UiTextWrap.none;
     editor.textField.placeholder = "Script source";
 
@@ -3398,7 +3400,7 @@ private UiControlDescription runBar()
         hasPaddingInsets: true,
         paddingInsets: UiInsets(4, 0, 4, 2),
         placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
-        children: [next, last, liveRunRow(), liveProfile()],
+        children: [next, last, liveRunRow(), liveProfile(), liveInspection()],
     };
     return bar;
 }
@@ -3427,6 +3429,73 @@ private UiControlDescription liveProfile()
     return panel;
 }
 
+/// The live instances of a run with the Designer overlay and the values of the selected one.
+private UiControlDescription liveInspection()
+{
+    const wide = UiSize(UiSizeMode.fill, 1);
+    UiControlDescription text(string identifier, string name)
+    {
+        UiControlDescription line = statusField(runInspect ~ identifier, "");
+        line.accessibilityName = name;
+        inspectorLabel(line, 22);
+        return line;
+    }
+    UiControlDescription input(string identifier, string name, string placeholder)
+    {
+        UiControlDescription field = {
+            kind: UiControlKind.textField, identifier: runInspect ~ identifier, accessibilityName: name,
+            placement: UiPlacement(wide),
+        };
+        field.textField.placeholder = placeholder;
+        compactField(field);
+        return field;
+    }
+    UiControlDescription list(string identifier, string name, double height)
+    {
+        UiControlDescription rows = {
+            kind: UiControlKind.collection, identifier: runInspect ~ identifier, accessibilityName: name,
+            placement: UiPlacement(wide, UiSize(UiSizeMode.fixed, height)),
+        };
+        rows.collection.tree = true;
+        rows.collection.itemExtent = 22;
+        rows.collection.spacing = 0;
+        rows.collection.activation = UiCollectionActivation.singleClick;
+        return rows;
+    }
+    UiControlDescription column(double share, UiControlDescription[] children)
+    {
+        UiControlDescription side = {
+            kind: UiControlKind.column, gap: 2, placement: UiPlacement(UiSize(UiSizeMode.fill, share)),
+            children: children,
+        };
+        return side;
+    }
+    UiControlDescription lists = {
+        kind: UiControlKind.row, gap: 6, placement: UiPlacement(wide),
+        children: [
+            column(1, [input("filter", "Filter live instances", "Filter by name or prefab"),
+                list("instances", "Live instances", 198), text("more", "Instances that are not listed")]),
+            column(1.8, [list("values", "Physics and component values", 222), text("title", "Selected instance"),
+                text("clock", "Clock of the domain")]),
+        ],
+    };
+    UiControlDescription apply = modelerButton(runInspect ~ "apply", "Apply",
+        "Change the value in the running game only");
+    apply.placement.width = UiSize(UiSizeMode.content);
+    apply.minWidth = 72;
+    UiControlDescription edited = {
+        kind: UiControlKind.row, identifier: runInspect ~ "edit", visible: false, gap: 4,
+        placement: UiPlacement(wide),
+        children: [text("property", "Selected value"), input("value", "New value", ""), apply],
+    };
+    UiControlDescription panel = {
+        kind: UiControlKind.column, identifier: runInspect ~ "panel", visible: false, gap: 2,
+        placement: UiPlacement(wide),
+        children: [lists, edited, text("hint", "What the value takes"), text("result", "Result of the last edit")],
+    };
+    return panel;
+}
+
 private UiControlDescription liveRunRow()
 {
     UiControlDescription state = statusField(runStateIdentifier, "");
@@ -3447,6 +3516,7 @@ private UiControlDescription liveRunRow()
     add(runStepIdentifier, "Step simulation", "Advance the paused simulation by one step", 112);
     add(runCaptureIdentifier, "Start capture", "Start or stop measuring frames", 100);
     add(runProfile ~ "toggle", "Profile", "Show systems and workloads for a captured frame", 72);
+    add(runInspect ~ "toggle", "Inspect", "Show live instances, physics and values, and edit them in the running game", 72);
     add(runStopIdentifier, "Stop game", "End the running game", 80);
     UiControlDescription row = {
         kind: UiControlKind.row,

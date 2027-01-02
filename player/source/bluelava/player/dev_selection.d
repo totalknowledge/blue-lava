@@ -136,6 +136,19 @@ final class SelectionPlaytest : DevelopmentPlaytest
             }
         }
 
+        // As in a normal launch, screens that need no domain open before any domain starts, so a level's scripts
+        // can find them as they start.
+        StartupUiInterface[] early, late;
+        foreach (entry; interfaces)
+        {
+            if (entry.domainIdentifier.length || (screen.length && dependencies.length))
+                late ~= entry;
+            else
+                early ~= entry;
+        }
+        if (!startInterfaces(context, early, error))
+            return false;
+
         // Menu domains are the persistent shell, also used by gameplay and pause screens.
         if (menus.length)
         {
@@ -165,7 +178,7 @@ final class SelectionPlaytest : DevelopmentPlaytest
                 return false;
             }
         }
-        if (!startInterfaces(context, interfaces, error))
+        if (!startInterfaces(context, late, error))
             return false;
         stderr.writeln("bluelava-player: playtesting ", screen.length ? "interface " ~ screen : "domain " ~ domain,
             " (", session.state(), ").");

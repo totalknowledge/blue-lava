@@ -22,14 +22,14 @@ private string scratchDirectory(string name)
     return directory;
 }
 
-/// A copy of Classic Chess, which Bazel links into the working directory or lists in a manifest.
-private string classicChess(string root)
+/// A copy of an example project, which Bazel links into the working directory or lists in a manifest.
+private string exampleProject(string root, string name)
 {
-    string from = "examples/classic-chess";
+    string from = "examples/" ~ name;
     string manifest = environment.get("RUNFILES_MANIFEST_FILE", "");
     if (!exists(from) && manifest.length != 0)
     {
-        enum entry = "_main/examples/classic-chess/project.json ";
+        string entry = "_main/examples/" ~ name ~ "/project.json ";
         foreach (line; readText(manifest).lineSplitter)
         {
             if (line.startsWith(entry))
@@ -39,7 +39,7 @@ private string classicChess(string root)
         }
     }
     from = absolutePath(from);
-    string project = buildPath(root, "classic-chess");
+    string project = buildPath(root, name);
     foreach (file; dirEntries(from, SpanMode.breadth))
     {
         string target = buildPath(project, relativePath(file.name, from));
@@ -93,7 +93,7 @@ unittest
 {
     string root = scratchDirectory("chess");
     scope (exit) rmdirRecurse(root);
-    string project = classicChess(root);
+    string project = exampleProject(root, "classic-chess");
     const graph = readFlow(project);
     assert(graph.problems.length == 0, describe(graph));
     string menu = "page/chess-menu/menu-page";
@@ -269,4 +269,21 @@ unittest
     assert(group.count == 12);
     const opened = arrangeFlow(full, [group.group]);
     assert(opened.find("screen/set-3") != size_t.max && opened.find(group.id) == size_t.max);
+}
+
+// Designer finds nothing that stops it from running any of the example projects.
+unittest
+{
+    import bluelava.designer.projects : physicsProblems, readProjectComposition;
+
+    string root = scratchDirectory("examples");
+    scope (exit) rmdirRecurse(root);
+    foreach (name; ["causal-horizon", "classic-chess", "platformer"])
+    {
+        auto composition = readProjectComposition(exampleProject(root, name));
+        assert(composition.nodes.length != 0, name);
+        assert(composition.problems.length == 0, name ~ ": " ~ composition.problems.to!string);
+        string[] problems = physicsProblems(composition);
+        assert(problems.length == 0, name ~ ": " ~ problems.to!string);
+    }
 }

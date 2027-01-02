@@ -3876,6 +3876,28 @@ unittest
     assert(!parsePlayerOptions!true(["--project", "game", "--interface", "hud", "--headless"], options, error));
     assert(parsePlayerOptions!true(["--project", "game", "--interface", "hud"], options, error), error);
 
+    import bluelava.modules.ui.manager : UiInterfaceManager;
+
+    static final class ScreenWatch : SessionLifecycleHandlerBase
+    {
+        UiInterfaceManager manager;
+        size_t transitions;
+        bool openedFirst = true;
+
+        this(UiInterfaceManager manager)
+        {
+            super("test.screen-watch");
+            this.manager = manager;
+        }
+
+        override SessionStatus onBeforeTransition(ref SessionTransitionContext, out string)
+        {
+            ++transitions;
+            openedFirst = openedFirst && manager.findInterface("overlay").isValid();
+            return SessionStatus.success;
+        }
+    }
+
     string location = testDatabaseLocation("playtest");
     writeGameDatabase(location, (WardrobeResourceProvider builder) {
         string err;
@@ -3890,10 +3912,11 @@ unittest
         manifest.startupInterfaces = [StartupUiInterface("content://@ui:title", "menu", "title"),
             StartupUiInterface("game://@ui:hud", "two", "score"),
             StartupUiInterface("content://@ui:duplicate", "one", "first"),
-            StartupUiInterface("content://@ui:duplicate", "two", "second", false)];
+            StartupUiInterface("content://@ui:duplicate", "two", "second", false),
+            StartupUiInterface("content://@ui:overlay", null, "overlay")];
         assert(builder.upsertManifest(manifest, err), err);
         assert(builder.upsertPrefab(beaconPrefab(), err), err);
-        foreach (name; ["title", "hud", "options", "duplicate", "broken"])
+        foreach (name; ["title", "hud", "options", "duplicate", "broken", "overlay"])
         {
             UiDefinition definition;
             definition.identifier = name;
@@ -3937,7 +3960,11 @@ unittest
             assert(context.domains().enumerate().length == 0);
             continue;
         }
+        // A level's scripts look up the global screens as they start, so those are open by then.
+        auto watch = new ScreenWatch(manager);
+        assert(context.session().registerHandler(watch) == SessionStatus.success);
         assert(selection.start(context, error), error);
+        assert(watch.transitions != 0 && watch.openedFirst == (choice == "two"));
         assert(context.domains().lookup("menu", domain));
         assert(!manager.findInterface("title").isValid());
         assert(!context.domains().lookup("one", domain));

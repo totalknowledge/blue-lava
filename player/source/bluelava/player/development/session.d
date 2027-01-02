@@ -9,7 +9,9 @@ import bluelava.core.development : FrameProfiler, ProfileSection;
 import bluelava.core.scripting_runtime : gameplayScriptingModuleIdentifier;
 import bluelava.modules.graphics.api : graphicsCapability;
 import bluelava.modules.window.api : windowCapability;
+import bluelava.player.development.contacts : PhysicsWatch;
 import bluelava.player.development.debugger;
+import bluelava.player.development.editing : applyEdit, EditResult, PropertyEdit;
 import bluelava.player.development.inspector;
 import bluelava.player.development.link : DesignerLink;
 import bluelava.player.development.profile;
@@ -113,6 +115,9 @@ final class DevelopmentSession : DevelopmentTools
     private FrameProfiler[] heldProfilers;
     private string message;
 
+    private PhysicsWatch physics;
+    private PropertyEdit[] waitingEdits;
+    private EditResult editResult;
     private InstanceKey selection;
     private bool selectionExists;
     private InstanceDetails selectedDetails;
@@ -134,6 +139,7 @@ final class DevelopmentSession : DevelopmentTools
         return request.overlay || request.designerLink;
     }
 
+    EngineContext engine() { return context; }
     SimulationControl simulation() { return simulationControl; }
     ScriptDebugger scripts() { return scriptDebugger; }
 
@@ -176,6 +182,12 @@ final class DevelopmentSession : DevelopmentTools
         if (!interactive())
             return true;
 
+        physics = new PhysicsWatch;
+        if (!physics.attach(context))
+        {
+            error = "unable to watch the physics events of the game";
+            return false;
+        }
         simulationControl = new SimulationControl(context, clock);
         simulationControl.whileHeld = &whileHeld;
         simulationControl.holdChanged = &holdChanged;
@@ -228,6 +240,8 @@ final class DevelopmentSession : DevelopmentTools
             scriptDebugger.close();
         if (context is null || context.isDestroyed())
             return;
+        if (physics !is null)
+            physics.close();
         context.development() = DevelopmentHooks.init;
         if (startupHook != 0)
             cast(void) context.removeRuntimeHook(startupHook);
@@ -357,9 +371,14 @@ final class DevelopmentSession : DevelopmentTools
         return selectionExists ? &selectedDetails : null;
     }
 
+    /// Selects an instance, or a domain with a key that names no entity.
     void select(InstanceKey key)
     {
+        if (key != selection)
+            editResult = EditResult.init;
         selection = key;
+        if (physics !is null)
+            physics.watch(key.domain, key.entity);
         refreshSelection();
         changed();
     }
@@ -368,9 +387,16 @@ final class DevelopmentSession : DevelopmentTools
     {
         selectionExists = false;
         if (!selection.valid())
+        {
+            if (selection.domain != 0 && selectedDomain() is null)
+            {
+                notify("The selected domain was removed.");
+                selection = InstanceKey.init;
+            }
             return;
+        }
         InstanceDetails found;
-        if (inspectInstance(context, selection, found))
+        if (inspectInstance(context, selection, physics, found))
         {
             selectedDetails = found;
             selectionExists = true;
@@ -381,6 +407,62 @@ final class DevelopmentSession : DevelopmentTools
             : "The selected instance was removed.");
         selection = InstanceKey.init;
         selectedDetails = InstanceDetails.init;
+        editResult = EditResult.init;
+    }
+
+    /// The domain of the selection, or null without one.
+    const(DomainRow)* selectedDomain() const
+    {
+        foreach (ref row; rows)
+            if (row.id == selection.domain)
+                return &row;
+        return null;
+    }
+
+    // --- Edits ---
+
+    /// Changes a value of a live instance: at once while the simulation is paused, and otherwise before the next
+    /// tick. `lastEdit` then says what became of it.
+    void edit(PropertyEdit wanted)
+    {
+        waitingEdits ~= wanted;
+        if (simulationControl.held() && !scriptDebugger.stopped())
+            applyEdits();
+        else
+            editResult = EditResult(wanted, false, scriptDebugger.stopped()
+                ? wanted.property ~ " changes before the next tick, once the stopped script has finished." : null);
+        changed();
+    }
+
+    /// Reports an edit that was not even tried.
+    void refuseEdit(PropertyEdit wanted, string why)
+    {
+        editResult = EditResult(wanted, false, wanted.property ~ " was not changed. " ~ why);
+        changed();
+    }
+
+    /// The outcome of the last edit of the selected instance. Its message is null without one.
+    EditResult lastEdit() const
+    {
+        return editResult;
+    }
+
+    private void applyEdits()
+    {
+        auto edits = waitingEdits;
+        waitingEdits = null;
+        foreach (wanted; edits)
+        {
+            try
+                editResult = applyEdit(context, wanted);
+            catch (Exception failure)
+                editResult = EditResult(wanted, false, wanted.property ~ " was not changed. " ~ failure.msg);
+            if (editResult.edit.instance != selection)
+                notify(editResult.message);
+            else if (editResult.applied)
+                refreshSelection();
+            changed();
+        }
     }
 
     // --- Capture ---
@@ -537,6 +619,10 @@ final class DevelopmentSession : DevelopmentTools
             refreshWanted = false;
             refreshed = now;
             rows = inspectDomains(context);
+            ulong[] live;
+            foreach (row; rows)
+                live ~= row.id;
+            physics.keep(live);
             refreshSelection();
             ++changes;
         }
@@ -573,6 +659,8 @@ final class DevelopmentSession : DevelopmentTools
             }
             if (self.simulationControl !is null)
                 self.simulationControl.beginTick();
+            // No system runs yet, so the whole tick sees the new values.
+            self.applyEdits();
         }
         catch (Exception failure)
         {

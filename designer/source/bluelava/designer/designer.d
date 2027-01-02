@@ -25,7 +25,7 @@ import bluelava.designer.timeline;
 import bluelava.modules.cutscene.api : transformProperties, TransformKey, KeyInterpolation, sampleKeys;
 import core.time : MonoTime;
 import bluelava.designer.pages;
-import bluelava.designer.player_link : PlayerLink, RunInput, scriptName, scriptResource;
+import bluelava.designer.player_link : LinkedKey, LinkedValue, PlayerLink, RunInput, scriptName, scriptResource;
 import bluelava.designer.particles;
 import bluelava.designer.projects : CompositionNode, CompositionNodeKind, EntityClipboard, EntityEdit, ModFilesystemAccess,
     ModHostApis, ModScriptAccess,
@@ -69,6 +69,7 @@ import bluelava.modules.input.api : InputActionDefinition, InputActionPhase, Inp
     InputControlInfo, InputControlKind, InputDeviceClassification, InputDeviceEvent, InputDeviceInfo,
     InputFailure, InputListener, InputModifier, InputStatus, canonicalControlName;
 import bluelava.modules.ui.api;
+import bluelava.modules.ui.rows : UiRow, UiRowList;
 import std.algorithm.comparison : min;
 import std.algorithm.iteration : map;
 import std.algorithm.searching : canFind, countUntil, endsWith, findSplit, startsWith;
@@ -210,6 +211,10 @@ enum ulong projectDeleteItem = 7;
 enum ulong projectDirectoryItem = 8;
 enum ulong projectCloneItem = 9;
 
+enum ulong editUndoItem = 5;
+enum ulong editRedoItem = 6;
+private enum uint undoAvailable = 1 << 16;
+private enum uint redoAvailable = 1 << 17;
 enum ulong editCutItem = 1;
 enum ulong editCopyItem = 2;
 enum ulong editPasteItem = 3;
@@ -876,12 +881,14 @@ UiDropdownItem[] projectMenuItems(bool hasSelection)
 UiDropdownItem[] editMenuItems(uint edits)
 {
     UiDropdownItem[] items = [
+        menuItem(editUndoItem, "Undo", (edits & undoAvailable) != 0),
+        menuItem(editRedoItem, "Redo", (edits & redoAvailable) != 0),
         menuItem(editCutItem, "Cut", (edits & UiTextEdit.cut) != 0),
         menuItem(editCopyItem, "Copy", (edits & UiTextEdit.copy) != 0),
         menuItem(editPasteItem, "Paste", (edits & UiTextEdit.paste) != 0),
         menuItem(editSelectAllItem, "Select all", (edits & UiTextEdit.selectAll) != 0),
     ];
-    foreach (index, shortcut; ["Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+A"])
+    foreach (index, shortcut; ["Ctrl+Z", "Ctrl+Y", "Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+A"])
     {
         items[index].shortcut = shortcut;
     }
@@ -1293,7 +1300,47 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private bool editorHighlighted;
     private FoundScript openScript;
     private bool hasOpenScript;
-    private bool scriptDirty;
+    private struct ScriptRevision
+    {
+        string text;
+        size_t anchor, caret;
+    }
+
+    private static final class ScriptDocument
+    {
+        string saved;
+        ScriptRevision[] revisions;
+        size_t index;
+
+        this(string text)
+        {
+            saved = text;
+            revisions = [ScriptRevision(text)];
+        }
+
+        ref ScriptRevision current() { return revisions[index]; }
+        bool dirty() { return current.text != saved; }
+        bool canStep(bool backward) { return backward ? index > 0 : index + 1 < revisions.length; }
+
+        void record(ScriptRevision revision)
+        {
+            if (revision.text == current.text)
+            {
+                current = revision;
+                return;
+            }
+            revisions.length = index + 1;
+            revisions ~= revision;
+            // Bound retained snapshots even for long typing sessions.
+            if (revisions.length > 101)
+                revisions = revisions[1 .. $].dup;
+            index = revisions.length - 1;
+        }
+    }
+
+    private ScriptDocument[string] scriptDocuments;
+    private ScriptDocument scriptDocument;
+    private bool scriptDirty() { return scriptDocument !is null && scriptDocument.dirty; }
     private bool scriptReadOnly;
     private struct IndexedScript
     {
@@ -1434,7 +1481,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     void onUiEvent(const UiEvent event)
     {
-        if (handleEditMenuEvent(event))
+        if (handleEditMenuEvent(event) || handleInspectionEvent(event))
         {
             return;
         }
@@ -1453,11 +1500,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         if (event.kind == UiEventKind.textChanged && event.controlIdentifier == scriptEditorIdentifier)
         {
-            if (hasOpenScript && !scriptReadOnly && !applyingFields)
-            {
-                scriptDirty = true;
-                cast(void) ui.setEnabled(ui.findControl(scriptSaveIdentifier), true);
-            }
+            recordScript();
             highlightEditor();
             if (!applyingFields)
             {
@@ -1469,6 +1512,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         if (event.kind == UiEventKind.textSelectionChanged && event.controlIdentifier == scriptEditorIdentifier)
         {
+            if (applyingFields) return;
+            recordScript();
             editorCaret = event.selectionCaret;
             refreshScriptAssist();
             return;
@@ -1894,6 +1939,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             restoreEditField();
             cast(void) editing.textEdits(editField, edits);
         }
+        if (scriptHistoryFocused())
+        {
+            if (scriptDocument.canStep(true)) edits |= undoAvailable;
+            if (scriptDocument.canStep(false)) edits |= redoAvailable;
+        }
         if (edits != shownEdits)
         {
             shownEdits = edits;
@@ -1906,6 +1956,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         UiTextEdit edit;
         switch (item)
         {
+            case editUndoItem: stepScript(true); return;
+            case editRedoItem: stepScript(false); return;
             case editCutItem: edit = UiTextEdit.cut; break;
             case editCopyItem: edit = UiTextEdit.copy; break;
             case editPasteItem: edit = UiTextEdit.paste; break;
@@ -2186,6 +2238,130 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             " from " ~ activeTarget.label : "");
     }
 
+    private bool inspecting;
+    private UiRowList liveInstances, liveValues;
+    private LinkedKey[ulong] liveKeys;
+    private ulong[LinkedKey] liveIds;
+    /// The value being edited and the instance it was chosen on.
+    private LinkedKey editedInstance;
+    private string editedComponent, editedProperty, shownEditMessage;
+
+    private void showInspection()
+    {
+        const run = player.run();
+        if (!run.connected && inspecting)
+            inspecting = false;
+        cast(void) ui.setVisible(ui.findControl(runInspect ~ "panel"), inspecting);
+        if (!inspecting && liveInstances.shown.length == 0 && liveValues.shown.length == 0)
+            return;
+        UiRow[] rows;
+        ulong identify(LinkedKey key)
+        {
+            if (auto known = key in liveIds)
+                return *known;
+            // Domains and instances get ids of their own, which stay while the run lasts.
+            const ulong id = (1UL << 40) + liveIds.length + 1;
+            liveIds[key] = id;
+            liveKeys[id] = key;
+            return id;
+        }
+        foreach (domain; run.domains)
+        {
+            const ulong parent = identify(LinkedKey(domain.domain));
+            rows ~= UiRow(parent, 0, domain.text, UiCollectionItemFlag.branch);
+            foreach (instance; domain.instances)
+                rows ~= UiRow(identify(instance.key), parent, instance.text);
+        }
+        liveInstances.ui = liveValues.ui = ui;
+        liveInstances.control = ui.findControl(runInspect ~ "instances");
+        liveValues.control = ui.findControl(runInspect ~ "values");
+        liveInstances.show(rows);
+        rows = null;
+        foreach (value; run.inspection.values)
+            rows ~= UiRow(value.id, value.parent, value.text, value.branch ? UiCollectionItemFlag.branch : 0);
+        liveValues.show(rows);
+        if (!run.connected)
+        {
+            liveIds = null;
+            liveKeys = null;
+        }
+        void line(string identifier, string text)
+        {
+            setField(runInspect ~ identifier, text);
+            cast(void) ui.setVisible(ui.findControl(runInspect ~ identifier), text.length != 0);
+        }
+        line("more", run.moreInstances == 0 ? null : run.moreInstances.to!string ~
+            " more. Type in the filter to find them.");
+        line("clock", run.inspection.clock.length != 0 ? run.inspection.clock : "Select a domain or an instance.");
+        line("title", run.inspection.title);
+
+        if (run.inspection.key != editedInstance)
+            editedProperty = null;
+        const value = editedValue();
+        cast(void) ui.setVisible(ui.findControl(runInspect ~ "edit"), value.property.length != 0);
+        foreach (identifier; ["value", "apply"])
+            cast(void) ui.setVisible(ui.findControl(runInspect ~ identifier), value.editable);
+        setField(runInspect ~ "property", value.title);
+        line("hint", value.hint);
+        const bool own = value.property.length != 0 && run.inspection.editedComponent == value.component &&
+            run.inspection.editedProperty == value.property;
+        const string message = own ? run.inspection.editMessage : null;
+        // The field takes the value the instance really holds.
+        if (message != shownEditMessage && own && run.inspection.editApplied)
+            setField(runInspect ~ "value", value.input);
+        shownEditMessage = message;
+        line("result", message);
+    }
+
+    private LinkedValue editedValue()
+    {
+        if (editedProperty.length != 0)
+            foreach (value; player.run().inspection.values)
+                if (value.component == editedComponent && value.property == editedProperty)
+                    return value;
+        return LinkedValue.init;
+    }
+
+    private bool handleInspectionEvent(const ref UiEvent event)
+    {
+        if (!event.controlIdentifier.startsWith(runInspect))
+            return false;
+        const string name = event.controlIdentifier[runInspect.length .. $];
+        if (event.kind == UiEventKind.activated && name == "toggle")
+        {
+            inspecting = !inspecting;
+            cast(void) player.inspect(inspecting, fieldText(runInspect ~ "filter").strip());
+            showInspection();
+        }
+        else if (event.kind == UiEventKind.activated && (name == "apply" || name == "value"))
+        {
+            if (editedValue().editable)
+                cast(void) player.edit(editedInstance, editedComponent, editedProperty,
+                    fieldText(runInspect ~ "value"));
+        }
+        else if (event.kind == UiEventKind.textChanged && name == "filter" && inspecting)
+            cast(void) player.inspect(true, event.text.strip());
+        else if (event.kind == UiEventKind.collectionSelectionChanged || event.kind == UiEventKind.collectionActivated)
+        {
+            if (name == "instances")
+            {
+                if (auto key = event.itemId in liveKeys)
+                    cast(void) player.select(*key);
+            }
+            else if (name == "values")
+                foreach (value; player.run().inspection.values)
+                    if (value.id == event.itemId && (value.component != editedComponent || value.property != editedProperty))
+                    {
+                        editedInstance = player.run().inspection.key;
+                        editedComponent = value.component;
+                        editedProperty = value.property;
+                        setField(runInspect ~ "value", value.input);
+                        showInspection();
+                    }
+        }
+        return true;
+    }
+
     private bool profileVisible;
     private string[] profileLines;
 
@@ -2220,6 +2396,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     {
         const run = player.run();
         showLinkedProfile();
+        showInspection();
         cast(void) ui.setVisible(ui.findControl(runLiveIdentifier), run.connected);
         showBreakpoints();
         if (!run.connected)
@@ -3499,6 +3676,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             cancelInputListen(null);
         }
+        if (shownPage != page)
+        {
+            editFieldFocused = false;
+            editFieldIdentifier = null;
+            editField = UiControlHandle.init;
+        }
         shownPage = page;
         scope (exit)
         {
@@ -3587,7 +3770,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             action.contextIdentifier = editContextIdentifier;
             action.globalAction = true;
             action.consumeInput = true;
-            action.allowDuringTextInput = false;
+            action.allowDuringTextInput = identifier == undoAction || identifier == redoAction;
             status = input.registerAction(action, failure);
             if (status != InputStatus.success && status != InputStatus.duplicateIdentifier)
             {
@@ -3774,7 +3957,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 hierarchyEdit(state.action == copyAction ? UiTextEdit.copy : UiTextEdit.paste);
             return;
         }
-        if (shownPage == designerPageIdentifier && (editFieldFocused || editingText(ui))) return;
+        if (state.action == undoAction || state.action == redoAction)
+        {
+            if (openModals.length || (shownPage == scriptPageIdentifier
+                ? !editFieldFocused || !scriptHistoryFocused() : editFieldFocused || editingText(ui)))
+                return;
+        }
         if (state.action == undoAction)
         {
             undo();
@@ -3785,6 +3973,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             redo();
             return;
         }
+        if (shownPage == designerPageIdentifier && (editFieldFocused || editingText(ui))) return;
         if (shownPage == scriptPageIdentifier && !designerModalOpen())
         {
             switch (state.action)
@@ -3992,7 +4181,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if (hasOpenScript && !exists(openScript.path))
         {
             hasOpenScript = false;
-            scriptDirty = false;
+            scriptDocuments.remove(openScript.path);
+            scriptDocument = null;
             scriptReadOnly = true;
             openScript = FoundScript.init;
             cast(void) ui.setEnabled(ui.findControl(scriptSaveIdentifier), false);
@@ -7279,39 +7469,17 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             cast(void) openScriptAt(inputConnectScripts[script - 2].relative, 0);
             return;
         }
-        if (unsavedScript(null))
-        {
-            return;
-        }
+        if (unsavedScript(null)) return;
         showScriptPage();
         beginNewScript();
     }
 
-    /// Whether the Script Editor holds text that its file does not. Showing a file in the editor also
-    /// reports a change, so the text itself is compared.
-    private bool scriptEdited()
-    {
-        if (!hasOpenScript || !scriptDirty || scriptReadOnly)
-        {
-            return false;
-        }
-        try
-        {
-            return readText(openScript.path) != fieldText(scriptEditorIdentifier);
-        }
-        catch (Exception)
-        {
-            return true;
-        }
-    }
-
-    /// Whether opening `relative` would lose edits in the Script Editor. Says so when it would.
+    // Links from other editors and Go to Definition retain their save-first
+    // behavior. Direct selection in the script list can switch between buffers.
     private bool unsavedScript(string relative)
     {
-        if (!scriptEdited() || openScript.relative.replace("\\", "/") == relative)
-        {
+        if (!scriptDirty || openScript.relative.replace("\\", "/") == relative)
             return false;
-        }
         showStatus("Save " ~ openScript.relative ~ " on the Script page first. It has unsaved changes.");
         return true;
     }
@@ -7383,10 +7551,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private bool openScriptAt(string relative, size_t line)
     {
         relative = relative.replace("\\", "/");
-        if (unsavedScript(relative))
-        {
-            return false;
-        }
+        if (unsavedScript(relative)) return false;
         ulong found;
         foreach (pass; 0 .. 2)
         {
@@ -7408,7 +7573,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             showStatus("Missing script: " ~ relative);
             return false;
         }
-        if (!scriptEdited())
+        if (!scriptDirty)
         {
             openListedScript(found);
         }
@@ -7931,7 +8096,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             setField(assetReport, back || again ? "No matching edit." : "Preview the change first.");
             return false;
         }
-        if (uiDirty || scriptDirty || timelineOpen)
+        bool unsaved;
+        foreach (document; scriptDocuments)
+            unsaved = unsaved || document.dirty;
+        if (uiDirty || unsaved || timelineOpen)
         {
             setField(assetReport, "Save pending edits and close the timeline first.");
             return false;
@@ -7967,8 +8135,47 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         return true;
     }
 
+    private void recordScript()
+    {
+        if (applyingFields || scriptDocument is null) return;
+        ScriptRevision revision;
+        revision.text = fieldText(scriptEditorIdentifier);
+        cast(void) ui.getTextSelection(ui.findControl(scriptEditorIdentifier), revision.anchor, revision.caret);
+        scriptDocument.record(revision);
+        cast(void) ui.setEnabled(ui.findControl(scriptSaveIdentifier), scriptDirty);
+    }
+
+    private bool scriptHistoryFocused()
+    {
+        return shownPage == scriptPageIdentifier && editFieldIdentifier == scriptEditorIdentifier &&
+            scriptDocument !is null;
+    }
+
+    private bool stepScript(bool backward)
+    {
+        if (!scriptHistoryFocused() || !scriptDocument.canStep(backward))
+            return false;
+        if (backward) --scriptDocument.index;
+        else ++scriptDocument.index;
+        displayScript(scriptDocument.current);
+        refreshScriptAssist();
+        highlightEditor();
+        return true;
+    }
+
+    private void displayScript(ScriptRevision revision)
+    {
+        applyingFields = true;
+        scope (exit) applyingFields = false;
+        editorCaret = revision.caret;
+        setField(scriptEditorIdentifier, revision.text);
+        cast(void) ui.setTextSelection(ui.findControl(scriptEditorIdentifier), revision.anchor, revision.caret);
+        cast(void) ui.setEnabled(ui.findControl(scriptSaveIdentifier), scriptDirty);
+    }
+
     private bool step(bool backward)
     {
+        if (shownPage == scriptPageIdentifier) return stepScript(backward);
         if (shownPage == assetsPageIdentifier)
             return changeAsset(backward ? assetUndo : assetRedo);
         // A field being typed in keeps Ctrl+Z for itself, and the Modeler's fields write when they
@@ -14070,8 +14277,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         try
         {
-            write(openScript.path, fieldText(scriptEditorIdentifier));
-            scriptDirty = false;
+            recordScript();
+            write(openScript.path, scriptDocument.current.text);
+            scriptDocument.saved = scriptDocument.current.text;
             cast(void) ui.setEnabled(ui.findControl(scriptSaveIdentifier), false);
             indexScripts();
             refreshScriptHandlers();
@@ -14831,13 +15039,15 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         openScript = script;
         hasOpenScript = true;
-        scriptDirty = false;
-        applyingFields = true;
-        setField(scriptEditorIdentifier, source);
-        applyingFields = false;
-        editorCaret = 0;
+        scriptDocument = null;
+        if (!scriptReadOnly)
+        {
+            scriptDocument = scriptDocuments.get(script.path, null);
+            if (scriptDocument is null || (!scriptDocument.dirty && scriptDocument.saved != source))
+                scriptDocuments[script.path] = scriptDocument = new ScriptDocument(source);
+        }
+        displayScript(scriptDocument is null ? ScriptRevision(source) : scriptDocument.current);
         assistedText = null;
-        cast(void) ui.setEnabled(ui.findControl(scriptSaveIdentifier), false);
         ScriptSyntax language;
         if (languageForPath(script.path, language))
         {
@@ -15030,10 +15240,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             setField(scriptEditorIdentifier, text[0 .. start] ~ suggestion.insert ~ text[end .. $]);
         }
-        scriptDirty = true;
-        cast(void) ui.setEnabled(ui.findControl(scriptSaveIdentifier), true);
         highlightEditor();
         cast(void) ui.setTextSelection(editor, caret, caret);
+        recordScript();
         cast(void) ui.focusControl(editor);
         editorCaret = caret;
         refreshScriptAssist();

@@ -158,7 +158,10 @@ d_binary(
 # The tools of a development run: inspection, script breakpoints, capture and the link to the Designer.
 # Only the development Players link them, and only the windowed one links the overlay.
 DEVELOPMENT_SRCS = [
+    "source/bluelava/player/development/contacts.d",
     "source/bluelava/player/development/debugger.d",
+    "source/bluelava/player/development/describe.d",
+    "source/bluelava/player/development/editing.d",
     "source/bluelava/player/development/inspector.d",
     "source/bluelava/player/development/javascript.d",
     "source/bluelava/player/development/link.d",
@@ -168,11 +171,18 @@ DEVELOPMENT_SRCS = [
     "source/bluelava/player/development/simulation.d",
 ]
 
+# The inspector reads bodies through the Physics capability and watches its events.
+DEVELOPMENT_DEPS = [
+    "//modules/physics:physics_api",
+    "//modules/physics:physics_events",
+    "//modules/scene:scene_entity_api",
+]
+
 d_library(
     name = "player_development",
     srcs = DEVELOPMENT_SRCS,
     imports = ["source"],
-    deps = PLAYER_DEPS + [":player"],
+    deps = PLAYER_DEPS + DEVELOPMENT_DEPS + [":player"],
 )
 
 OVERLAY_DEPS = [
@@ -219,9 +229,12 @@ d_library(
 
 d_test(
     name = "development_test",
-    srcs = DEVELOPMENT_SRCS + ["source/bluelava/player/development/overlay.d"],
+    srcs = DEVELOPMENT_SRCS + [
+        "source/bluelava/player/development/inspection_test.d",
+        "source/bluelava/player/development/overlay.d",
+    ],
     imports = ["source"],
-    deps = PLAYER_DEPS + OVERLAY_DEPS + [":player"],
+    deps = PLAYER_DEPS + DEVELOPMENT_DEPS + OVERLAY_DEPS + [":player", "//modules/physics:physics_sulfur"],
     data = PLAYER_RUNFILES,
     linkopts = PLAYER_LINKOPTS,
 )
@@ -254,7 +267,7 @@ d_test(
            ["source/bluelava/player/dev_selection.d", "source/bluelava/player/player_test.d"],
     imports = ["source"],
     versions = NETWORK_VERSIONS,
-    deps = PLAYER_DEPS + CLIENT_PROVIDER_DEPS + EMBED_ADAPTERS + NETWORK_DEPS,
+    deps = PLAYER_DEPS + DEVELOPMENT_DEPS + CLIENT_PROVIDER_DEPS + EMBED_ADAPTERS + NETWORK_DEPS,
     data = PLAYER_RUNFILES + [
         "//:native_module_test",
         "//modules/math:scale_offset_spirv",
