@@ -4088,6 +4088,69 @@ unittest
     assert(probe.atPlay == 6 && probe.resource == "game://@audio:click.wav");
 }
 
+// A music loop and a UI sound in a packaged game, which has no saved mix at first.
+unittest
+{
+    import bluelava.modules.audio.api;
+    import std.algorithm.iteration : map;
+    import std.algorithm.searching : maxElement;
+    import std.math : abs, isClose;
+
+    float loudness(string mix)
+    {
+        string location = testDatabaseLocation("audio-mix");
+        scope (exit) rmdirRecurse(location);
+        writeGameDatabase(location, (WardrobeResourceProvider builder) {
+            string error;
+            auto manifest = startupGameManifest();
+            manifest.requiredCapabilities = [audioCapability];
+            assert(builder.upsertManifest(manifest, error), error);
+            assert(builder.upsertPrefab(beaconPrefab(), error), error);
+            immutable(ubyte)[] tone = [
+                0x52, 0x49, 0x46, 0x46, 0x24, 0x10, 0, 0, 0x57, 0x41, 0x56, 0x45,
+                0x66, 0x6d, 0x74, 0x20, 16, 0, 0, 0, 1, 0, 1, 0,
+                0x80, 0xbb, 0, 0, 0, 0x77, 1, 0, 2, 0, 16, 0, 0x64, 0x61, 0x74, 0x61, 0, 0x10, 0, 0];
+            foreach (_; 0 .. 2048)
+                tone ~= [0x00, 0x20];
+            assert(builder.upsertResource(ResourceId("@audio:tone.wav"), tone, ResourceMetadata.init, error), error);
+            if (mix.length)
+                assert(builder.upsertResource(ResourceId("@audio:mix.json"), cast(const(ubyte)[]) mix,
+                    ResourceMetadata.init, error), error);
+        });
+        PlayerOptions options;
+        options.headless = true;
+        auto context = createPlayerContext(options, "Mix", &registerHeadlessProviders);
+        scope (exit) context.destroy();
+        GameDatabase game;
+        string error;
+        assert(openGameDatabase(location, null, game, error), error);
+        assert(adoptGameDatabase(context, game, error), error);
+        assert(applyGame(context, options, game, error), error);
+        Domain domain;
+        assert(context.domains().lookup("bluelava.test.player.world", domain));
+        assert(domain.start() == DomainStatus.success);
+        auto audio = cast(AudioCapability) context.modules().capabilityProvider(audioCapability);
+        foreach (group; ["music", "ui"])
+        {
+            SoundSourceComponent source;
+            source.resource = "game://@audio:tone.wav";
+            source.group = group;
+            source.looping = group == "music";
+            source.autoplay = true;
+            SoundHandle sound;
+            assert(audio.createSound(domain.identifier(), source, sound) == AudioStatus.success);
+            assert(audio.play(sound) == AudioStatus.success);
+        }
+        float[] samples;
+        assert(audio.render(domain.identifier(), 1024, samples) == AudioStatus.success);
+        return samples.map!(sample => abs(sample)).maxElement;
+    }
+
+    float full = loudness(null);
+    assert(full > 0.1);
+    assert(isClose(loudness(`{"formatVersion":1,"master":0.5,"groups":{"music":{"gain":0.5}}}`), full * 3 / 8, 1e-3));
+}
+
 // A headless system hands work to Sulfur and collects it on a later tick.
 // Profiling must neither consume the job nor change the result.
 unittest

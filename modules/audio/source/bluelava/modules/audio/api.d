@@ -16,6 +16,100 @@ interface GameAudioCapture
 
 enum audioCapability = "bluelava.audio";
 
+/// Where a game keeps its saved mix.
+enum audioMixResource = "game://@audio:mix.json";
+
+/// The levels an author saved with the game. The player's volume settings and the gains that
+/// scripts set multiply them, and a group that the mix does not name plays at full level.
+struct AudioMix
+{
+    float master = 1;
+    float[string] groups;
+
+    float gain(string group) const
+    {
+        if (group == "master")
+            return master;
+        auto found = group in groups;
+        return found is null ? 1 : *found;
+    }
+}
+
+/// Reads the text of a saved mix. Returns null, or why it cannot be used.
+string parseAudioMix(string text, out AudioMix mix)
+{
+    import std.json : JSONType, JSONValue, parseJSON;
+    import std.math : isFinite;
+
+    static bool level(const JSONValue value, out float gain)
+    {
+        double number = value.type == JSONType.float_ ? value.floating :
+            value.type == JSONType.integer ? value.integer : double.nan;
+        gain = cast(float) number;
+        return isFinite(gain) && gain >= 0;
+    }
+    AudioMix read;
+    try
+    {
+        JSONValue root = parseJSON(text);
+        if (root.type != JSONType.object)
+            return "the mix is not a JSON object";
+        auto version_ = "formatVersion" in root.object;
+        if (version_ is null || version_.type != JSONType.integer || version_.integer != 1)
+            return "the mix needs formatVersion 1";
+        if (auto master = "master" in root.object)
+            if (!level(*master, read.master))
+                return "the master level must be 0 or more";
+        if (auto groups = "groups" in root.object)
+        {
+            if (groups.type != JSONType.object)
+                return "groups is not a JSON object";
+            foreach (name, group; groups.object)
+            {
+                float gain = 1;
+                if (!name.length || name == "master")
+                    return "a group cannot be named '" ~ name ~ "'";
+                if (group.type != JSONType.object)
+                    return "group '" ~ name ~ "' is not a JSON object";
+                if (auto value = "gain" in group.object)
+                    if (!level(*value, gain))
+                        return "the level of group '" ~ name ~ "' must be 0 or more";
+                read.groups[name] = gain;
+            }
+        }
+    }
+    catch (Exception ex)
+        return ex.msg;
+    mix = read;
+    return null;
+}
+
+/// The loudest recent sample of one group or the master, where 1 is full scale.
+struct AudioLevel
+{
+    float peak = 0;
+    /// Went over full scale since the audition began or `clearAuditionClips`.
+    bool clipped;
+}
+
+/// Plays sounds through a mix that is being edited, apart from the game's domains. Nothing here
+/// changes the mix or the volumes of the running game.
+interface AudioMixAudition
+{
+    /// Starts an empty audition. Without `output` the caller takes the sound from `renderAudition`.
+    AudioStatus beginAudition(bool output = true);
+    void endAudition();
+    /// The levels to play at. With any group in `soloed`, only those are heard; `muted` always wins.
+    AudioStatus setAuditionMix(const AudioMix mix, const string[] muted, const string[] soloed);
+    /// Creates a stopped sound in its group, without position. `AudioCapability` plays and destroys it.
+    AudioStatus createAuditionSound(SoundSourceComponent description, out SoundHandle sound);
+    /// The level of `group`, or of everything for "master".
+    AudioLevel auditionLevel(string group);
+    void clearAuditionClips();
+    /// Mixes the next stereo samples of an audition without output.
+    AudioStatus renderAudition(float[] stereo);
+}
+
 enum AudioStatus { success, notFound, invalid, unavailable, failed }
 enum PlaybackState { stopped, scheduled, playing, paused }
 enum PlaybackEventKind { started, paused, resumed, stopped, ended }
@@ -97,4 +191,18 @@ interface AudioCapability
     AudioStatus setListenerEntity(EntityReference entity);
     AudioStatus setSceneListener(string domain, SceneInstanceHandle instance, SceneNode occurrence, bool camera);
     AudioStatus render(string domain, size_t frames, out float[] stereoSamples);
+}
+
+unittest
+{
+    AudioMix mix;
+    assert(mix.gain("music") == 1 && mix.gain("master") == 1);
+    assert(parseAudioMix(`{"formatVersion":1,"master":0.5,"groups":{"music":{"gain":0.25},"ui":{}}}`, mix) is null);
+    assert(mix.gain("master") == 0.5f && mix.gain("music") == 0.25f && mix.gain("ui") == 1 && mix.gain("voice") == 1);
+    foreach (text; [`[]`, `{}`, `{"formatVersion":2}`, `{"formatVersion":1,"master":-1}`, `{"formatVersion":1,`,
+        `{"formatVersion":1,"groups":{"music":0.5}}`, `{"formatVersion":1,"groups":{"music":{"gain":"loud"}}}`,
+        `{"formatVersion":1,"groups":{"master":{"gain":1}}}`])
+    {
+        assert(parseAudioMix(text, mix).length && mix == AudioMix.init, text);
+    }
 }

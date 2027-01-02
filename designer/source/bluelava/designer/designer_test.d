@@ -839,6 +839,14 @@ private class FakeUi : BlackHole!UiCapability, UiTextEditing
         return UiStatus.success;
     }
 
+    UiProgressConfig[string] meters;
+
+    override UiStatus configureProgress(UiControlHandle control, const UiProgressConfig config)
+    {
+        meters[nameOf(control)] = config;
+        return UiStatus.success;
+    }
+
     bool[string] toggled;
 
     override UiStatus setSelected(UiControlHandle control, bool isSelected)
@@ -11742,4 +11750,197 @@ unittest
     assert(canvas.active == 1 && !canvas.shown && ui.values[designerVisibleIdentifier] == 0);
     toggle(designerVisibleIdentifier, true);
     verify(true);
+}
+
+// The audio mixer opens from an audio source, plays its groups together and saves only their levels.
+unittest
+{
+    import bluelava.designer.mixer : mixPath;
+    import bluelava.modules.audio.api;
+    import std.algorithm.iteration : map;
+    import std.array : array;
+    import std.file : mkdirRecurse, rmdirRecurse, write;
+    import std.json : JSONValue, parseJSON;
+
+    final class FakeAudio : BlackHole!AudioCapability, AudioMixAudition
+    {
+        bool running;
+        AudioMix mix;
+        string[] muted, soloed;
+        SoundSourceComponent[ulong] sounds;
+        AudioLevel[string] levels;
+        PlaybackState sounding = PlaybackState.playing;
+        private ulong next;
+
+        AudioStatus beginAudition(bool) { running = true; return AudioStatus.success; }
+        void endAudition() { running = false; sounds = null; }
+        AudioStatus setAuditionMix(const AudioMix next, const string[] mutedNow, const string[] soloedNow)
+        {
+            mix = AudioMix(next.master);
+            foreach (name, gain; next.groups)
+                mix.groups[name] = gain;
+            muted = mutedNow.dup;
+            soloed = soloedNow.dup;
+            return AudioStatus.success;
+        }
+        AudioStatus createAuditionSound(SoundSourceComponent description, out SoundHandle sound)
+        {
+            sound = SoundHandle(++next);
+            sounds[sound.value] = description;
+            return AudioStatus.success;
+        }
+        AudioLevel auditionLevel(string group) { return levels.get(group, AudioLevel.init); }
+        void clearAuditionClips() { foreach (ref level; levels) level.clipped = false; }
+        AudioStatus renderAudition(float[]) { return AudioStatus.success; }
+        override AudioStatus play(SoundHandle) { return AudioStatus.success; }
+        override AudioStatus state(SoundHandle, out SoundState state)
+        {
+            state.state = sounding;
+            return AudioStatus.success;
+        }
+        override AudioStatus destroySound(SoundHandle sound) { sounds.remove(sound.value); return AudioStatus.success; }
+    }
+
+    string folder = scratchDirectory("mixer");
+    scope (exit) rmdirRecurse(folder);
+    string project = buildPath(folder, "sea");
+    writeBareProject(project, "sea", "Sea");
+    string game = buildPath(project, "project", "game");
+    foreach (name; ["audio", "prefab"])
+        mkdirRecurse(buildPath(game, name));
+    write(buildPath(game, "audio", "click.wav"), "RIFF");
+    write(buildPath(game, "audio", "theme.ogg"), "OggS");
+    string manifestPath = buildPath(game, "manifest.json");
+    write(manifestPath, `{"identifier": "sea", "title": "Sea",
+        "startupDomains": [{"identifier": "dock", "name": "Dock"}],
+        "startupInstances": [{"domainIdentifier": "dock", "prefabIdentifier": "bay"}]}`);
+    string prefab = `{"identifier": "bay", "entities": [
+        {"localId": "radio", "name": "Radio", "components": [{"typeIdentifier": "bluelava.audio.source",
+            "properties": {"resource": "content://@audio:theme.ogg", "group": "music", "gain": 0.5,
+                "looping": true, "streaming": true, "spatial": true}}]},
+        {"localId": "buoy", "name": "Buoy", "components": []}]}`;
+    write(buildPath(game, "prefab", "bay.json"), prefab);
+
+    string mix = mixPath(game);
+    auto ui = new FakeUi();
+    auto projects = new ProjectCatalog(buildPath(folder, "settings.json"), null);
+    string error;
+    assert(projects.open(project, error), error);
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli", projects);
+    auto audio = new FakeAudio;
+    controller.attachAudio(audio);
+    controller.startup(null);
+    controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
+
+    void send(UiEventKind kind, string control, double value = 0, ulong item = 0)
+    {
+        UiEvent event;
+        event.kind = kind;
+        event.controlIdentifier = control;
+        event.value = value;
+        event.itemId = item;
+        controller.onUiEvent(event);
+    }
+    void selectRow(string text)
+    {
+        foreach (id; ui.itemsByControl[modelerHierarchyIdentifier])
+            if (ui.items[id].text == text)
+                return send(UiEventKind.collectionSelectionChanged, modelerHierarchyIdentifier, 0, id);
+        assert(false, "no hierarchy row " ~ text);
+    }
+    void open()
+    {
+        selectRow("Radio");
+        controller.onUiEvent(buttonEvent(modelerMixerIdentifier));
+        assert(ui.modals[mixerDialog] && audio.running);
+        send(UiEventKind.modalOpened, mixerDialog);
+    }
+    void save()
+    {
+        UiEvent accepted;
+        accepted.kind = UiEventKind.modalResult;
+        accepted.controlIdentifier = mixerDialog;
+        accepted.actionId = 1;
+        controller.onUiEvent(accepted);
+        send(UiEventKind.modalClosed, mixerDialog);
+        assert(!ui.modals[mixerDialog] && !audio.running, ui.texts[mixerStatus]);
+    }
+    enum { music, click }
+
+    // It belongs to audio sources: the entity that has one, and the source itself.
+    selectRow("Buoy");
+    assert(!ui.visible[modelerMixerIdentifier]);
+    selectRow("audio.source");
+    assert(ui.visible[modelerMixerIdentifier]);
+    open();
+    assert(ui.created[mixerControl(music, "name")].text == "music" && ui.created[mixerControl(click, "name")].text == "ui");
+    assert(ui.focused == mixerControl(music, "level") && ui.texts[mixerStatus].canFind("no saved mix"));
+    assert(ui.created[mixerControl(music, "sound")].dropdownItems.map!(item => item.label).array ==
+        ["Radio: theme.ogg"]);
+    assert(ui.created[mixerControl(click, "sound")].dropdownItems.length == 2);
+
+    // The music loop and a UI sound play together, each with its own settings.
+    controller.onUiEvent(buttonEvent(mixerControl(music, "play")));
+    controller.onUiEvent(buttonEvent(mixerControl(click, "play")));
+    assert(audio.sounds.length == 2 && ui.texts[mixerControl(music, "play")] == "Stop");
+    assert(audio.sounds[1].group == "music" && audio.sounds[1].looping && audio.sounds[1].streaming &&
+        audio.sounds[1].gain == 0.5);
+    assert(audio.sounds[2].group == "ui" && audio.sounds[2].resource == "content://@audio:click.wav");
+    send(UiEventKind.dropdownSelectionChanged, mixerControl(click, "sound"), 0, 2);
+    assert(audio.sounds.length == 2 && audio.sounds[3].resource == "content://@audio:theme.ogg");
+
+    audio.levels["music"] = AudioLevel(0.5);
+    audio.levels["master"] = AudioLevel(1.2, true);
+    controller.pollInput();
+    assert(ui.meters[mixerControl(music, "meter")].value == 89 && ui.texts[mixerControl(size_t.max, "clip")] == "Clip");
+    controller.onUiEvent(buttonEvent(mixerClearClips));
+    controller.pollInput();
+    assert(ui.texts[mixerControl(size_t.max, "clip")] == "");
+
+    send(UiEventKind.sliderPreviewChanged, mixerControl(music, "level"), 70);
+    assert(audio.mix.gain("music") == 0.7f && ui.texts[mixerControl(music, "percent")] == "70%");
+    send(UiEventKind.sliderValueChanged, mixerControl(size_t.max, "level"), 80);
+    send(UiEventKind.checkboxChanged, mixerControl(music, "mute"), 1);
+    send(UiEventKind.checkboxChanged, mixerControl(click, "solo"), 1);
+    assert(audio.mix.master == 0.8f && audio.muted == ["music"] && audio.soloed == ["ui"]);
+
+    // A sound that ends gives Play back.
+    audio.sounding = PlaybackState.stopped;
+    controller.pollInput();
+    assert(!audio.sounds.length && ui.texts[mixerControl(music, "play")] == "Play");
+
+    // Cancel leaves the game without a mix.
+    send(UiEventKind.modalDismissed, mixerDialog);
+    assert(!audio.running && !exists(mix));
+    open();
+    assert(audio.mix == AudioMix.init && !audio.muted.length && !audio.soloed.length);
+
+    // Saving writes the levels and nothing of the audition, and can be undone.
+    send(UiEventKind.sliderValueChanged, mixerControl(music, "level"), 70);
+    send(UiEventKind.checkboxChanged, mixerControl(music, "mute"), 1);
+    ui.texts[mixerNewGroup] = "music";
+    controller.onUiEvent(buttonEvent(mixerAddGroup));
+    assert(ui.texts[mixerStatus].canFind("already"));
+    ui.texts[mixerNewGroup] = " voice ";
+    controller.onUiEvent(buttonEvent(mixerAddGroup));
+    assert(ui.created[mixerControl(2, "name")].text == "voice");
+    save();
+    string saved = readText(mix);
+    assert(parseJSON(saved) == parseJSON(
+        `{"formatVersion":1,"master":1.0,"groups":{"music":{"gain":0.7},"ui":{"gain":1.0},"voice":{"gain":1.0}}}`), saved);
+    assert(readText(buildPath(game, "prefab", "bay.json")) == prefab);
+    assert(controller.undo() && !exists(mix));
+    assert(controller.redo() && readText(mix) == saved);
+
+    open();
+    assert(audio.mix.gain("music") == 0.7f && ui.created[mixerControl(music, "level")].value.to!int == 70);
+    assert(ui.created[mixerControl(2, "name")].text == "voice");
+    send(UiEventKind.modalDismissed, mixerDialog);
+
+    // A damaged file is named, and stays until the person saves over it.
+    write(mix, "{");
+    open();
+    assert(ui.texts[mixerStatus].canFind("cannot be used") && readText(mix) == "{");
+    save();
+    assert(parseJSON(readText(mix))["master"].floating == 1);
 }

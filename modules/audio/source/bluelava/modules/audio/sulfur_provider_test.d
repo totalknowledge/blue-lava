@@ -195,3 +195,188 @@ unittest
     import std.algorithm.searching : any;
     assert(samples.any!(sample => sample != 0));
 }
+
+/// A game's own files, with a saved mix that the test can change.
+private final class MixProvider : ResourceProvider
+{
+    string mix;
+    bool exists(ResourceId id) { return mix.length && id.value == "@audio:mix.json"; }
+    ResourceMetadata metadata(ResourceId id)
+    {
+        ResourceMetadata info;
+        info.identifier = id;
+        return info;
+    }
+    OwnedResource retrieve(ResourceId id)
+    {
+        OwnedResource result;
+        result.identifier = id;
+        result.bytes = cast(immutable(ubyte)[]) mix;
+        return result;
+    }
+    void release(ResourceId id) {}
+    void destroy() {}
+}
+
+private float loudest(const float[] samples)
+{
+    import std.math : abs;
+    float peak = 0;
+    foreach (sample; samples)
+        if (abs(sample) > peak)
+            peak = abs(sample);
+    return peak;
+}
+
+private bool near(float left, float right)
+{
+    import std.math : isClose;
+    return isClose(left, right, 1e-3, 1e-4);
+}
+
+// The saved mix is a layer under the player's volumes and the gains of scripts.
+unittest
+{
+    auto engine = EngineContext.create(EngineConfig.init);
+    scope (exit) engine.destroy();
+    engine.modules().setExecutionEnvironment(ModuleExecutionEnvironment.server);
+    auto game = new MixProvider;
+    assert(engine.resources().add("audio-test", new SampleProvider));
+    assert(engine.resources().add("game", game));
+    assert(engine.modules().registerDescriptor(sulfurAudioModuleDescriptor(engine)) ==
+        ModuleRegistrationStatus.success);
+    assert(engine.modules().activateCapabilities([audioCapability]) == ModuleActivationStatus.success);
+    auto audio = cast(AudioCapability) engine.modules().capabilityProvider(audioCapability);
+    DomainConfig config;
+    config.identifier = config.name = config.description = "mixed";
+    Domain domain;
+    assert(engine.domains().create(config, domain) == DomainStatus.success);
+
+    // Plays a music loop and a UI sound in a new run of the domain.
+    SoundHandle music, click;
+    void start()
+    {
+        assert(domain.start() == DomainStatus.success);
+        SoundSourceComponent source;
+        source.resource = "audio-test://sample";
+        source.looping = true;
+        source.group = "music";
+        assert(audio.createSound(config.identifier, source, music) == AudioStatus.success);
+        source.group = "ui";
+        assert(audio.createSound(config.identifier, source, click) == AudioStatus.success);
+    }
+    float heard(SoundHandle[] playing...)
+    {
+        float[] samples;
+        // A changed gain is reached over the next block.
+        assert(audio.render(config.identifier, 512, samples) == AudioStatus.success);
+        foreach (sound; playing)
+            assert(audio.play(sound) == AudioStatus.success);
+        assert(audio.render(config.identifier, 512, samples) == AudioStatus.success);
+        foreach (sound; playing)
+            assert(audio.stop(sound) == AudioStatus.success);
+        return samples.loudest;
+    }
+
+    start();
+    float full = heard(music);
+    assert(full > 0.1 && near(heard(click), full) && near(heard(music, click), 2 * full));
+    assert(domain.stop() == DomainStatus.success);
+
+    game.mix = `{"formatVersion":1,"master":0.5,"groups":{"music":{"gain":0.5}}}`;
+    start();
+    assert(near(heard(music), full / 4) && near(heard(click), full / 2));
+    assert(near(heard(music, click), full * 3 / 4));
+    float gain;
+    assert(audio.groupGain(config.identifier, "music", gain) == AudioStatus.success && gain == 1);
+    assert(audio.groupGain(config.identifier, "master", gain) == AudioStatus.success && gain == 1);
+    assert(audio.masterGain(gain) == AudioStatus.success && gain == 1);
+    assert(audio.setGroupGain(config.identifier, "music", 0.5) == AudioStatus.success);
+    assert(near(heard(music), full / 8));
+    assert(audio.groupGain(config.identifier, "music", gain) == AudioStatus.success && gain == 0.5);
+    assert(audio.setGlobalGroupGain("ui", 0.5) == AudioStatus.success);
+    assert(near(heard(click), full / 4));
+    assert(audio.setMasterGain(0.5) == AudioStatus.success);
+    assert(near(heard(click), full / 8));
+    assert(audio.masterGain(gain) == AudioStatus.success && gain == 0.5);
+    assert(audio.setMasterGain(1) == AudioStatus.success);
+    assert(audio.setGlobalGroupGain("ui", 1) == AudioStatus.success);
+    assert(domain.stop() == DomainStatus.success);
+
+    // A damaged mix is reported and the game plays as if it had none.
+    game.mix = `{"formatVersion":1,"master":`;
+    start();
+    assert(near(heard(click), full));
+}
+
+// An audition meters each group before they are mixed, and leaves the running game alone.
+unittest
+{
+    auto engine = EngineContext.create(EngineConfig.init);
+    scope (exit) engine.destroy();
+    engine.modules().setExecutionEnvironment(ModuleExecutionEnvironment.server);
+    assert(engine.resources().add("audio-test", new SampleProvider));
+    assert(engine.modules().registerDescriptor(sulfurAudioModuleDescriptor(engine)) ==
+        ModuleRegistrationStatus.success);
+    assert(engine.modules().activateCapabilities([audioCapability]) == ModuleActivationStatus.success);
+    auto audio = cast(AudioCapability) engine.modules().capabilityProvider(audioCapability);
+    auto audition = cast(AudioMixAudition) audio;
+    SoundSourceComponent source;
+    source.resource = "audio-test://sample";
+    source.group = "music";
+    source.looping = true;
+    SoundHandle music, click;
+    assert(audition.createAuditionSound(source, music) == AudioStatus.unavailable);
+    assert(audition.beginAudition(false) == AudioStatus.success);
+    assert(audition.createAuditionSound(source, music) == AudioStatus.success);
+    source.group = "ui";
+    source.looping = false;
+    assert(audition.createAuditionSound(source, click) == AudioStatus.success);
+
+    float[] samples = new float[2 * 1000];
+    float mixed()
+    {
+        // A changed gain is reached over the next block.
+        assert(audition.renderAudition(samples) == AudioStatus.success);
+        assert(audition.renderAudition(samples) == AudioStatus.success);
+        return samples.loudest;
+    }
+    assert(mixed() == 0 && audition.auditionLevel("music").peak == 0);
+    assert(audio.play(music) == AudioStatus.success);
+    float full = mixed();
+    assert(full > 0.1 && near(audition.auditionLevel("music").peak, full));
+    assert(audition.auditionLevel("ui").peak == 0 && near(audition.auditionLevel("master").peak, full));
+
+    // The UI sound plays over the loop and then ends, which nobody has to hear about.
+    assert(audio.play(click) == AudioStatus.success);
+    assert(audition.renderAudition(samples) == AudioStatus.success && near(samples.loudest, 2 * full));
+    SoundState state;
+    assert(audio.state(click, state) == AudioStatus.success && state.state != PlaybackState.playing);
+
+    AudioMix mix;
+    mix.master = 0.5;
+    mix.groups["music"] = 0.5;
+    assert(audition.setAuditionMix(mix, null, null) == AudioStatus.success);
+    assert(near(mixed(), full / 4));
+    assert(audition.setAuditionMix(mix, ["music"], null) == AudioStatus.success && mixed() == 0);
+    assert(audition.setAuditionMix(mix, null, ["ui"]) == AudioStatus.success && mixed() == 0);
+    assert(audition.setAuditionMix(mix, null, ["music"]) == AudioStatus.success && near(mixed(), full / 4));
+    assert(audition.setAuditionMix(mix, ["music"], ["music"]) == AudioStatus.success && mixed() == 0);
+
+    // The clip light stays on until it is cleared.
+    assert(!audition.auditionLevel("music").clipped);
+    mix.groups["music"] = 2 / full;
+    assert(audition.setAuditionMix(mix, null, null) == AudioStatus.success && mixed() > 0.9);
+    mix.groups["music"] = 0;
+    assert(audition.setAuditionMix(mix, null, null) == AudioStatus.success && mixed() == 0);
+    assert(audition.auditionLevel("music").clipped && !audition.auditionLevel("ui").clipped);
+    audition.clearAuditionClips();
+    assert(!audition.auditionLevel("music").clipped);
+    foreach (_; 0 .. 200)
+        cast(void) mixed();
+    assert(audition.auditionLevel("music").peak < 0.001);
+
+    audition.endAudition();
+    assert(audio.play(music) == AudioStatus.notFound && audition.auditionLevel("master") == AudioLevel.init);
+    assert(audition.renderAudition(samples) == AudioStatus.unavailable);
+}

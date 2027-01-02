@@ -19,7 +19,7 @@ import bluelava.core.standard_streams : connectStandardStreams;
 import bluelava.designer.flow_canvas : SulfurFlowCanvas;
 import bluelava.designer.interface_canvas : SulfurInterfaceCanvas;
 import bluelava.designer.viewport : ButtonSkinPreviewProvider, ProjectSourceProvider, SulfurDomainViewport;
-import bluelava.modules.audio.api : audioCapability;
+import bluelava.modules.audio.api : AudioCapability, audioCapability;
 import bluelava.modules.audio.sulfur_provider : sulfurAudioModuleDescriptor;
 import bluelava.modules.graphics.api : graphicsCapability;
 import bluelava.modules.graphics.sulfur_provider : sulfurGraphicsModuleDescriptor;
@@ -278,6 +278,7 @@ private int runDesigner(const DesignerOptions options)
         }
     }
     controller.attachViewport(viewport);
+    controller.attachAudio(cast(AudioCapability) context.modules().capabilityProvider(audioCapability));
     auto skinPreview = new ButtonSkinPreviewProvider();
     if (!context.resources().add("preview", skinPreview))
     {

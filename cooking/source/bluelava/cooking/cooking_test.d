@@ -162,10 +162,12 @@ unittest
         `"license":"MIT","engineCompatibility":{"minimum":"0.1.0"},"supportedEnvironments":["headless"]}`);
 
     auto cooker = new ContentCooker();
+    string database;
     size_t cooked()
     {
         CookReport report = cooker.cookProject(root);
         assert(report.ok && report.packages.length == 1, report.diagnostics.to!string);
+        database = report.packages[0].databasePath;
         return report.packages[0].cookedCount;
     }
 
@@ -189,6 +191,20 @@ unittest
     write(asset, "slack water");
     setTimes(asset, old, old);
     assert(cooked() == 1 && cooked() == 0);
+
+    // The saved audio mix reaches the package like any other file of the game.
+    mkdirRecurse(buildPath(game, "audio"));
+    write(buildPath(game, "audio", "mix.json"), `{"formatVersion":1,"master":0.5}`);
+    rmdirRecurse(buildPath(root, "build"));
+    assert(cooked() == 2);
+    {
+        string error;
+        auto reader = WardrobeResourceProvider.open(database, WARDROBE_READ_ONLY, error);
+        assert(reader !is null, error);
+        scope (exit) reader.destroy();
+        assert(cast(const(char)[]) reader.retrieve(ResourceId("@audio:mix.json")).bytes ==
+            `{"formatVersion":1,"master":0.5}`);
+    }
     version (Windows)
     {
         // Linux also records when a file's times were set, so only Windows can hide this edit.

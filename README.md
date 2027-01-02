@@ -169,6 +169,18 @@ In **UI Designer**, open **Sounds** to generate a **Bubbly click** (0.25 seconds
 
 In **Domain Modeler**, select an entity and choose **Add audio source**, or select a domain or prefab to put the source on a new entity. Pick the **Sound** from the game’s `audio/` folder and set its **Volume**, **Loop**, **Autoplay** and **Spatial (3D)** options. A spatial sound follows its entity when the entity shows a scene and otherwise plays from the position you enter. Scripts can start a source that does not play by itself. Designer enables audio in the manifest and declares the `bluelava.audio.output` setting, which the player needs to send a game’s sounds to the speakers. **Remove audio source** takes the selected one off again.
 
+#### Balance the game's sounds
+
+Every sound plays in a group: the **Group** of its audio source, `ui` for the sounds of interfaces, or a name that a script chooses. Select an audio source or its entity and choose **Audio mixer…** to set how loud each group is.
+
+- Pick a sound in several groups and choose **Play** to hear them together, for example a music loop under a button click. Drag a level while they play. Spatial sounds play without their position here.
+- The meters show the peak of each group and of everything together. **Clip** and a red meter mean that the sound went over full scale and distorts; turn something down, then choose **Clear clip lights**.
+- **Mute** and **Solo** help you listen. Like the sounds you play here, they are never saved.
+- **Add group** adds a group that only scripts use.
+- **Save mix** writes the levels to `audio/mix.json`, and Undo takes them back. **Cancel** changes nothing.
+
+There is one mix for the whole game. The player's volume settings and the gains that scripts set multiply its levels and do not change them. A game without `audio/mix.json` plays every group at 100%, and a running game reads a changed mix the next time a domain starts.
+
 In **Input**, choose **Add context**, **Add action** and **Add key** to set up a game’s keyboard controls. An action can use one key, two keys for an amount or four keys for a direction, each with optional Ctrl, Shift, Alt or Super. Designer refuses duplicate identifiers and marks keys that trigger two actions in the same context. The controls are stored in the game’s `input/` folder, and Designer lists them in the manifest. Gamepad and mouse bindings show in the list and stay as they are in the file. Scripts read an action by its identifier, for example with `input_action_active`, once `scripting.api.input` is on in the game’s configuration.
 
 Select an action to see what triggers it and what uses it. **Triggered by** lists its keys, buttons and sticks. **Used by** lists the scripts and cutscenes that read it, with buttons that open the script at that line or show the entity it is attached to. **Not used** means that nothing in the project reads the action. **Use cannot be determined** means that a script works out the name of the action while it runs, or that the project has a compiled script without readable source or a native module. For an action that nothing receives, choose what should react and a script under **Connect it**, then **Continue on Script page**. Designer reads the script files without running them.

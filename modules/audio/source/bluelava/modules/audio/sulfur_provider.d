@@ -116,6 +116,8 @@ private final class DomainAudio
     ulong[ulong] entitySounds;
     sulfur_audio_gain_bus*[string] groups;
     float[string] groupGains;
+    /// What the player and scripts set each group in `groups` to, without the game's mix.
+    float[string] busGains;
     EntityReference listenerEntity;
     bool manualListener;
     bool motionReady;
@@ -151,9 +153,19 @@ private final class Voice
     }
 }
 
+/// The sounds of a mix being edited: a renderer for each group, so that each can be metered.
+private final class Audition
+{
+    DomainAudio[string] groups;
+    AudioLevel[string] levels;
+    AudioMix mix;
+    bool[string] muted, soloed;
+    sulfur_audio_stream* playback;
+}
+
 private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, ModuleLifecycle, DomainModule, AudioCapability,
     SulfurSceneAudioAccess, SulfurAudioContextAccess, SulfurAudioRouteAccess, GameAudioCapture, PersistenceParticipant,
-    ComponentSettings
+    ComponentSettings, AudioMixAudition
 {
     private struct PendingVoiceRestore
     {
@@ -191,6 +203,9 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
     private bool masterMutedFlag = false;
     private float[string] globalGroupGains;
     private DomainAudio mediaRouteDomain;
+    private AudioMix mix;
+    private string mixText;
+    private Audition audition;
     version (BlueLavaAudioScene)
         private sulfur_event_subscription sceneDestroying;
 
@@ -248,6 +263,7 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
                 cast(void) engine.unregisterEvent(sceneDestroying);
         if (outputHook != 0)
             cast(void) engine.removeRuntimeHook(outputHook);
+        endAudition();
         foreach (id; voices.keys)
             cast(void) destroySound(SoundHandle(id));
         foreach (domain; domains.values)
@@ -308,7 +324,7 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
             return status;
         float masterGain;
         status = configuredGroupGain(created, "master", masterGain);
-        float effMaster = masterGain * effectiveMasterGain();
+        float effMaster = masterGain * effectiveMasterGain() * mix.master;
         if (status == SULFUR_STATUS_SUCCESS)
             status = sulfur_audio_renderer_set_output_gain(created.renderer, effMaster);
         if (status != SULFUR_STATUS_SUCCESS)
@@ -346,6 +362,7 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
     bool initializeDomain(void* handle)
     {
         auto domain = cast(Domain) handle;
+        loadMix();
         DomainAudio audio;
         if (ensureDomain(domain.identifier(), audio) != SULFUR_STATUS_SUCCESS)
             return false;
@@ -379,7 +396,7 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
         return status == SULFUR_STATUS_SUCCESS;
     }
 
-    private sulfur_status startOutput(DomainAudio audio)
+    private sulfur_status openPlayback(out sulfur_audio_stream* stream)
     {
         if (native is null)
         {
@@ -390,7 +407,12 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
         sulfur_audio_playback_description playback;
         playback.format = format;
         playback.queue_frames = outputQueueFrames;
-        auto status = sulfur_audio_playback_create(native, &playback, &audio.playback);
+        return sulfur_audio_playback_create(native, &playback, &stream);
+    }
+
+    private sulfur_status startOutput(DomainAudio audio)
+    {
+        auto status = openPlayback(audio.playback);
         if (status == SULFUR_STATUS_SUCCESS)
             status = sulfur_audio_playback_set_gain(audio.playback, masterMutedFlag ? 0.0f : 1.0f);
         if (status == SULFUR_STATUS_SUCCESS)
@@ -792,7 +814,7 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
         auto audio = *found;
         if (group == "master")
         {
-            auto st = sulfur_audio_renderer_set_output_gain(audio.renderer, gain * effectiveMasterGain());
+            auto st = sulfur_audio_renderer_set_output_gain(audio.renderer, gain * effectiveMasterGain() * mix.master);
             if (st == SULFUR_STATUS_SUCCESS)
                 audio.groupGains[group] = gain;
             return statusOf(st);
@@ -800,7 +822,7 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
         sulfur_audio_gain_bus* bus;
         auto status = groupBus(audio, group, bus);
         if (status == SULFUR_STATUS_SUCCESS)
-            status = sulfur_audio_renderer_set_gain_bus_gain(audio.renderer, bus, gain);
+            status = setBusGain(audio, group, gain);
         if (status == SULFUR_STATUS_SUCCESS)
             audio.groupGains[group] = gain;
         return statusOf(status);
@@ -846,7 +868,10 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
             return AudioStatus.success;
         }
         if (group == "master")
-            return statusOf(sulfur_audio_renderer_get_output_gain(audio.renderer, &gain));
+        {
+            gain = domainMasterGain(audio);
+            return AudioStatus.success;
+        }
         auto busPtr = group in audio.groups;
         if (busPtr is null || !sulfur_audio_renderer_has_gain_bus(audio.renderer, *busPtr))
         {
@@ -857,7 +882,8 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
             }
             return AudioStatus.notFound;
         }
-        return statusOf(sulfur_audio_renderer_get_gain_bus_gain(audio.renderer, *busPtr, &gain));
+        gain = audio.busGains[group];
+        return AudioStatus.success;
     }
 
     AudioStatus setGlobalGroupGain(string group, float gain)
@@ -876,7 +902,7 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
             auto busPtr = group in audio.groups;
             if (busPtr !is null && sulfur_audio_renderer_has_gain_bus(audio.renderer, *busPtr))
             {
-                auto st = sulfur_audio_renderer_set_gain_bus_gain(audio.renderer, *busPtr, gain);
+                auto st = setBusGain(audio, group, gain);
                 if (st != SULFUR_STATUS_SUCCESS && overall == AudioStatus.success)
                     overall = statusOf(st);
             }
@@ -887,7 +913,7 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
             if (auto busPtr = group in mediaRouteDomain.groups)
             {
                 if (sulfur_audio_renderer_has_gain_bus(mediaRouteDomain.renderer, *busPtr))
-                    cast(void) sulfur_audio_renderer_set_gain_bus_gain(mediaRouteDomain.renderer, *busPtr, gain);
+                    cast(void) setBusGain(mediaRouteDomain, group, gain);
             }
             mediaRouteDomain.groupGains[group] = gain;
         }
@@ -907,6 +933,231 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
         return masterMutedFlag ? 0.0f : masterVolumeLevel;
     }
 
+    /// The master gain of `audio` that the player and scripts set, without the game's mix.
+    private float domainMasterGain(DomainAudio audio) const
+    {
+        auto master = "master" in audio.groupGains;
+        return master is null ? effectiveMasterGain() : effectiveMasterGain() * *master;
+    }
+
+    private sulfur_status setBusGain(DomainAudio audio, string group, float gain)
+    {
+        auto status = sulfur_audio_renderer_set_gain_bus_gain(audio.renderer, audio.groups[group], gain * mix.gain(group));
+        if (status == SULFUR_STATUS_SUCCESS)
+            audio.busGains[group] = gain;
+        return status;
+    }
+
+    /// Reads the game's saved mix again if it changed. A game without one plays every group at full level.
+    private void loadMix()
+    {
+        import bluelava.core.resource : ResourceId;
+
+        string text, providerId;
+        ResourceId id;
+        auto resources = engine.resources();
+        auto provider = resources is null ? null : resources.resolve(audioMixResource, providerId, id);
+        if (provider !is null && provider.exists(id))
+        {
+            text = cast(string) provider.retrieve(id).bytes.idup;
+            provider.release(id);
+        }
+        if (text == mixText)
+            return;
+        mixText = text;
+        mix = AudioMix.init;
+        if (text.length)
+            if (string problem = parseAudioMix(text, mix))
+                stderr.writeln(sulfurAudioModuleIdentifier, ": warning: ignoring invalid audio/mix.json: ", problem);
+        foreach (audio; domains.byValue)
+            foreach (group; audio.groups.byKey)
+                cast(void) setBusGain(audio, group, audio.busGains[group]);
+        if (mediaRouteDomain !is null)
+            foreach (group; mediaRouteDomain.groups.byKey)
+                cast(void) setBusGain(mediaRouteDomain, group, mediaRouteDomain.busGains[group]);
+        cast(void) applyEffectiveMasterGain();
+    }
+
+    AudioStatus beginAudition(bool output = true)
+    {
+        if (contextRetired || !engine.isOwnerThread())
+            return AudioStatus.invalid;
+        endAudition();
+        auto created = new Audition;
+        if (output)
+        {
+            auto status = openPlayback(created.playback);
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = sulfur_audio_stream_start(created.playback);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                sulfur_audio_stream_destroy(created.playback);
+                return statusOf(status);
+            }
+        }
+        audition = created;
+        return AudioStatus.success;
+    }
+
+    void endAudition()
+    {
+        if (audition is null)
+            return;
+        auto ended = audition;
+        audition = null;
+        foreach (id; voices.keys)
+            foreach (audio; ended.groups.byValue)
+                if (voices[id].domain is audio)
+                {
+                    cast(void) destroySound(SoundHandle(id));
+                    break;
+                }
+        foreach (audio; ended.groups.byValue)
+            sulfur_audio_renderer_destroy(audio.renderer);
+        if (ended.playback !is null)
+            sulfur_audio_stream_destroy(ended.playback);
+    }
+
+    AudioStatus setAuditionMix(const AudioMix levels, const string[] muted, const string[] soloed)
+    {
+        if (audition is null)
+            return AudioStatus.unavailable;
+        audition.mix = AudioMix(levels.master);
+        foreach (group, gain; levels.groups)
+            audition.mix.groups[group] = gain;
+        audition.muted = audition.soloed = null;
+        foreach (group; muted)
+            audition.muted[group] = true;
+        foreach (group; soloed)
+            audition.soloed[group] = true;
+        foreach (group, audio; audition.groups)
+        {
+            auto status = applyAuditionGain(group, audio);
+            if (status != SULFUR_STATUS_SUCCESS)
+                return statusOf(status);
+        }
+        return AudioStatus.success;
+    }
+
+    private sulfur_status applyAuditionGain(string group, DomainAudio audio)
+    {
+        bool heard = group !in audition.muted && (!audition.soloed.length || group in audition.soloed);
+        return sulfur_audio_renderer_set_output_gain(audio.renderer, !heard ? 0 :
+            group == "master" ? 1 : audition.mix.gain(group));
+    }
+
+    AudioStatus createAuditionSound(SoundSourceComponent description, out SoundHandle sound)
+    {
+        if (audition is null)
+            return AudioStatus.unavailable;
+        string group = description.group.length ? description.group : "master";
+        if (group !in audition.groups)
+        {
+            auto created = new DomainAudio;
+            created.name = "__audition." ~ group;
+            auto status = sulfur_audio_renderer_create(&layout, outputRate, voiceCapacity, &created.renderer);
+            if (status == SULFUR_STATUS_SUCCESS)
+                status = applyAuditionGain(group, created);
+            if (status != SULFUR_STATUS_SUCCESS)
+            {
+                sulfur_audio_renderer_destroy(created.renderer);
+                return statusOf(status);
+            }
+            audition.groups[group] = created;
+        }
+        // The renderer applies the group's level, so the sound needs no gain bus of its own.
+        description.group = "master";
+        description.spatial = description.autoplay = false;
+        return createVoice(audition.groups[group], description, EntityReference.init, sound);
+    }
+
+    AudioLevel auditionLevel(string group)
+    {
+        auto found = audition is null ? null : group in audition.levels;
+        return found is null ? AudioLevel.init : *found;
+    }
+
+    void clearAuditionClips()
+    {
+        if (audition !is null)
+            foreach (ref level; audition.levels)
+                level.clipped = false;
+    }
+
+    AudioStatus renderAudition(float[] stereo)
+    {
+        if (audition is null || audition.playback !is null)
+            return AudioStatus.unavailable;
+        if (stereo.length % 2)
+            return AudioStatus.invalid;
+        while (stereo.length)
+        {
+            size_t count = stereo.length < 2 * renderBlock ? stereo.length : 2 * renderBlock;
+            auto status = mixAudition(stereo[0 .. count]);
+            if (status != SULFUR_STATUS_SUCCESS)
+                return statusOf(status);
+            stereo = stereo[count .. $];
+        }
+        return AudioStatus.success;
+    }
+
+    private sulfur_status mixAudition(float[] stereo)
+    {
+        import std.math : abs;
+
+        void measure(string group, const float[] samples)
+        {
+            float peak = 0;
+            foreach (sample; samples)
+                if (abs(sample) > peak)
+                    peak = abs(sample);
+            auto level = audition.levels.get(group, AudioLevel.init);
+            // Falls about 25 dB a second, so a short sound stays readable.
+            level.peak *= 0.97f;
+            if (peak > level.peak)
+                level.peak = peak;
+            level.clipped = level.clipped || peak > 1;
+            audition.levels[group] = level;
+        }
+        float[renderBlock * 2] block;
+        auto samples = block[0 .. stereo.length];
+        stereo[] = 0;
+        foreach (group, audio; audition.groups)
+        {
+            samples[] = 0;
+            auto status = renderBlockInto(audio, samples);
+            if (status != SULFUR_STATUS_SUCCESS)
+                return status;
+            if (group != "master")
+                measure(group, samples);
+            stereo[] += samples[];
+        }
+        stereo[] *= audition.mix.master;
+        measure("master", stereo);
+        return SULFUR_STATUS_SUCCESS;
+    }
+
+    /// Keeps the audition's output queue full. A device that stops ends the audition, not Designer.
+    private void serviceAudition()
+    {
+        foreach (_; 0 .. outputQueueFrames / renderBlock)
+        {
+            size_t writable, written;
+            float[renderBlock * 2] block;
+            if (sulfur_audio_stream_writable(audition.playback, &writable) != SULFUR_STATUS_SUCCESS)
+                return endAudition();
+            if (writable < renderBlock)
+                return;
+            sulfur_audio_buffer_view view;
+            view.format = format;
+            view.frames = renderBlock;
+            view.planes[0] = block.ptr;
+            if (mixAudition(block[]) != SULFUR_STATUS_SUCCESS ||
+                sulfur_audio_stream_write(audition.playback, &view, &written) != SULFUR_STATUS_SUCCESS)
+                return endAudition();
+        }
+    }
+
     private AudioStatus applyEffectiveMasterGain()
     {
         float eff = effectiveMasterGain();
@@ -915,9 +1166,7 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
         {
             if (audio is null || audio.renderer is null)
                 continue;
-            auto master = "master" in audio.groupGains;
-            auto st = sulfur_audio_renderer_set_output_gain(audio.renderer,
-                master is null ? eff : eff * *master);
+            auto st = sulfur_audio_renderer_set_output_gain(audio.renderer, domainMasterGain(audio) * mix.master);
             if (st == SULFUR_STATUS_SUCCESS && audio.playback !is null)
                 st = sulfur_audio_playback_set_gain(audio.playback, masterMutedFlag ? 0.0f : 1.0f);
             if (st != SULFUR_STATUS_SUCCESS && overall == AudioStatus.success)
@@ -925,7 +1174,7 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
         }
         if (mediaRouteDomain !is null && mediaRouteDomain.renderer !is null)
         {
-            cast(void) sulfur_audio_renderer_set_output_gain(mediaRouteDomain.renderer, eff);
+            cast(void) sulfur_audio_renderer_set_output_gain(mediaRouteDomain.renderer, eff * mix.master);
             if (mediaRouteDomain.playback !is null)
                 cast(void) sulfur_audio_playback_set_gain(mediaRouteDomain.playback, masterMutedFlag ? 0.0f : 1.0f);
         }
@@ -957,10 +1206,11 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
         foreach (audio; domains.byValue)
         {
             if (audio !is null && audio.renderer !is null)
-                return statusOf(sulfur_audio_renderer_get_output_gain(audio.renderer, &gain));
+            {
+                gain = domainMasterGain(audio);
+                return AudioStatus.success;
+            }
         }
-        if (mediaRouteDomain !is null && mediaRouteDomain.renderer !is null)
-            return statusOf(sulfur_audio_renderer_get_output_gain(mediaRouteDomain.renderer, &gain));
         gain = effectiveMasterGain();
         return AudioStatus.success;
     }
@@ -980,12 +1230,13 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
     {
         if (mediaRouteDomain is null)
         {
+            loadMix();
             auto created = new DomainAudio();
             created.name = "__media";
             auto st = sulfur_audio_renderer_create(&layout, outputRate, voiceCapacity, &created.renderer);
             if (st != SULFUR_STATUS_SUCCESS)
                 return st;
-            st = sulfur_audio_renderer_set_output_gain(created.renderer, effectiveMasterGain());
+            st = sulfur_audio_renderer_set_output_gain(created.renderer, effectiveMasterGain() * mix.master);
             if (st == SULFUR_STATUS_SUCCESS)
                 st = startOutput(created);
             if (st != SULFUR_STATUS_SUCCESS)
@@ -1202,11 +1453,13 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
             status = sulfur_audio_renderer_create_gain_bus(audio.renderer, &bus);
         if (status != SULFUR_STATUS_SUCCESS)
             return status;
-        status = sulfur_audio_renderer_set_gain_bus_gain(audio.renderer, bus, gain);
-        if (status == SULFUR_STATUS_SUCCESS)
-            audio.groups[group] = bus;
-        else
+        audio.groups[group] = bus;
+        status = setBusGain(audio, group, gain);
+        if (status != SULFUR_STATUS_SUCCESS)
+        {
+            audio.groups.remove(group);
             cast(void) sulfur_audio_renderer_remove_gain_bus(audio.renderer, bus);
+        }
         return status;
     }
 
@@ -1541,6 +1794,9 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
                 return status;
             if (event.type == SULFUR_AUDIO_SOUND_EVENT_ENDED)
                 voice.feed = false;
+            // UI and audition sounds belong to no domain, so nobody listens for their events.
+            if (voice.domain.domain is null)
+                continue;
             PlaybackEvent result = PlaybackEvent(voice.domain.domain.contextId(), voice.domain.domain.id(),
                 voice.entity.entityIdentifier, voice.entity.isValid() ? voice.entity.generation : 0, SoundHandle(id),
                 cast(PlaybackEventKind) (event.type - SULFUR_AUDIO_SOUND_EVENT_STARTED), event.frame);
@@ -1645,6 +1901,8 @@ private final class SulfurAudioModule : EngineModule, ScriptBindingProvider, Mod
     {
         auto module_ = cast(SulfurAudioModule) user;
         if (module_.movieActive) return SULFUR_STATUS_SUCCESS;
+        if (module_.audition !is null && module_.audition.playback !is null)
+            module_.serviceAudition();
         if (module_.mediaRouteDomain !is null)
         {
             auto media = module_.mediaRouteDomain;
