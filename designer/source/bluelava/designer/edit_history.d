@@ -92,6 +92,25 @@ struct FileState
         return state;
     }
 
+    /// The text that restoring this state writes. A patched state needs the file as the opposite revision left it.
+    string content() const
+    {
+        import std.array : split, join;
+        if (!patched)
+            return text;
+        auto source = readText(path);
+        if (hashOf(source) != expectedHash)
+            throw new Exception("the file changed outside the editor.");
+        auto lines = source.split("\n");
+        string[] restored;
+        foreach (run; runs)
+            if (run.count)
+                restored ~= lines[run.start .. run.start + run.count];
+            else
+                restored ~= run.inserted;
+        return restored.join("\n");
+    }
+
     /// Puts the file back the way this state has it: its text, or no file.
     bool restore(out string error) const
     {
@@ -99,26 +118,7 @@ struct FileState
         {
             if (exists)
             {
-                if (patched)
-                {
-                    import std.array : split, join;
-                    auto source = readText(path);
-                    if (hashOf(source) != expectedHash)
-                    {
-                        error = "File changed outside the editor: " ~ path;
-                        return false;
-                    }
-                    auto lines = source.split("\n");
-                    string[] restored;
-                    foreach (run; runs)
-                        if (run.count)
-                            restored ~= lines[run.start .. run.start + run.count];
-                        else
-                            restored ~= run.inserted;
-                    write(path, restored.join("\n"));
-                }
-                else
-                    write(path, text);
+                write(path, content());
             }
             else if (.exists(path))
             {
@@ -201,6 +201,17 @@ final class EditHistory
         return true;
     }
 
+    /// The files that the next undo, or redo, writes.
+    const(string)[] nextPaths(bool backward) const
+    {
+        const stack = backward ? undoStack : redoStack;
+        string[] paths;
+        if (stack.length)
+            foreach (state; stack[$ - 1].before)
+                paths ~= state.path;
+        return paths;
+    }
+
     /// Records an edit called `label` from the files as they were before it. The files are read
     /// again now for their state after it. Files the edit left alone are not kept, and an edit that
     /// changed nothing is not recorded. A new edit clears what could be redone.
@@ -211,6 +222,7 @@ final class EditHistory
 
     bool record(string label, const FileState[] before, bool compact = false, bool flow = false)
     {
+        import std.path : buildNormalizedPath;
         static ulong edits;
         EditEntry entry;
         entry.order = ++edits;
@@ -223,7 +235,8 @@ final class EditHistory
             {
                 entry.before ~= FileState(state.path, state.exists, state.text);
                 entry.after ~= now;
-                if (compact && state.exists && now.exists)
+                // Protected files are compared with their whole text.
+                if (compact && state.exists && now.exists && buildNormalizedPath(state.path) !in assetPaths)
                 {
                     entry.before[$-1].compact(now.text);
                     entry.after[$-1].compact(state.text);

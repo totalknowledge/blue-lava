@@ -48,6 +48,8 @@ d_library(
     name = "designer",
     srcs = [
         "source/bluelava/designer/assets.d",
+        "source/bluelava/designer/build.d",
+        "source/bluelava/designer/build_edit.d",
         "source/bluelava/designer/build_command.d",
         "source/bluelava/designer/build_process.d",
         "source/bluelava/designer/designer.d",
@@ -62,6 +64,7 @@ d_library(
         "source/bluelava/designer/modeling.d",
         "source/bluelava/designer/particles.d",
         "source/bluelava/designer/room.d",
+        "source/bluelava/designer/terrain.d",
         "source/bluelava/designer/tiles.d",
         "source/bluelava/designer/sprites.d",
         "source/bluelava/designer/timeline.d",
@@ -109,6 +112,7 @@ VIEWPORT_DEPS = [
     "//modules/ui:ui_api",
     "//modules/ui:ui_sulfur",
     "@sulfur_sdk//:sulfur_window",
+    "//modules/window:window_sulfur",
 ]
 
 d_library(
@@ -316,8 +320,55 @@ d_test(
 )
 
 d_test(
+    name = "build_test",
+    srcs = [
+        "source/bluelava/designer/build.d",
+        "source/bluelava/designer/room.d",
+        "source/bluelava/designer/terrain.d",
+    ],
+    imports = ["source"],
+    deps = [
+        "//core:bluelava_core",
+        "//modules/physics:physics_api",
+    ],
+    data = [":windows_runtime_dlls"],
+    linkopts = elf_linkopts([
+        "-Wl,-rpath,$ORIGIN/../../../external/+sulfur_release_repository+sulfur_sdk/lib",
+        "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+wardrobe_sdk/lib",
+    ]),
+)
+
+d_test(
     name = "room_brush_test",
     srcs = ["source/bluelava/designer/room_brush_test.d"],
+    imports = ["source"],
+    deps = [
+        ":designer",
+        "//player:player",
+        "//modules/window:window_api",
+        "//cooking:bluelava_cooking",
+        "//core:bluelava_core",
+        "//integrations/sulfur:bluelava_sulfur",
+        "//integrations/wardrobe:bluelava_wardrobe",
+        "//modules/physics:physics_sulfur",
+        "//modules/scene:scene_sulfur",
+        "@sulfur_sdk//:sulfur_format_x3d",
+    ],
+    data = [
+        ":windows_runtime_dlls",
+        "@sulfur_sdk//:sulfur_format_x3d_runfiles",
+        "@sulfur_sdk//:sulfur_physics_runfiles",
+        "@sulfur_sdk//:sulfur_scene_runfiles",
+        "@wardrobe_sdk//:wardrobe_shared_runfiles",
+    ],
+    linkopts = DESIGNER_LINKOPTS + elf_linkopts([
+        "-Wl,-rpath,$ORIGIN/../../../external/+local_repository+wardrobe_sdk/lib",
+    ]),
+)
+
+d_test(
+    name = "terrain_player_test",
+    srcs = ["source/bluelava/designer/terrain_player_test.d"],
     imports = ["source"],
     deps = [
         ":designer",
