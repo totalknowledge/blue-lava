@@ -49,12 +49,21 @@ d_library(
     ],
 )
 
+d_library(
+    name = "mesh_fixture",
+    srcs = ["source/bluelava/modules/scene/mesh_fixture.d"],
+    imports = ["source"],
+    testonly = True,
+    visibility = ["//player:__pkg__", "//modules/scene:__pkg__"],
+)
+
 # Headless: loads and evaluates scenes without a window or Vulkan device.
 d_test(
     name = "scene_sulfur_test",
     srcs = ["source/bluelava/modules/scene/sulfur_provider_test.d"],
     imports = ["source"],
     deps = [
+        ":mesh_fixture",
         ":scene_script",
         ":scene_sulfur",
         "@sulfur_sdk//:sulfur_audio",

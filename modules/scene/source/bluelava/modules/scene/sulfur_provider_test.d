@@ -11,6 +11,7 @@ import bluelava.core.module_descriptors;
 import bluelava.core.module_registry;
 import bluelava.core.resource;
 import bluelava.modules.scene.api;
+import bluelava.modules.scene.mesh_fixture : detailsGltf;
 import bluelava.modules.scene.entity_api;
 import bluelava.modules.scene.script;
 import bluelava.modules.scene.sulfur_provider;
@@ -188,6 +189,7 @@ private EngineContext sceneContext()
         `<Viewpoint position="0 0 0" description="Camera"/></Scene></X3D>`);
     memory.add("scenes/viewpoint.x3d", `<X3D profile="Interchange" version="4.0"><Scene>` ~
         `<Viewpoint position="1 2 5"/><Shape><Box/></Shape></Scene></X3D>`);
+    memory.add("scenes/details.gltf", detailsGltf);
     memory.add("scenes/animated.gltf", animatedGltf);
     memory.add("scenes/triangle.obj", triangleObj);
     memory.add("scenes/triangle.mtl", triangleMtl);
@@ -243,6 +245,81 @@ private SceneInstanceHandle instantiate(SceneCapability scene, string resource,
     assert(status == SceneStatus.success, failure.describe());
     assert(instance.isValid());
     return instance;
+}
+
+unittest
+{
+    auto context = sceneContext();
+    scope (exit) context.destroy();
+    auto scene = activeScene(context);
+    auto access = cast(SulfurSceneAccess) scene;
+    auto association = cast(SceneEntityAssociation) scene;
+    auto domain = manualDomain(context);
+    auto world = createEntity(domain, 1);
+    assert(domain.components().attach(world, SceneInstanceComponent("memory://scenes/level.x3d")) ==
+        ComponentStatus.success);
+    auto handle = association.entityInstance(world);
+    auto entity = placedEntity(domain, 2, world);
+    auto mount = SceneMountComponent("memory://scenes/details.gltf", "", "Slide", true,
+        "Near", "Hip", "Smile=0.25, Blink=0.75", "Near,Far", "10");
+    assert(domain.components().attach(entity, mount) == ComponentStatus.success);
+    assert(domain.start() == DomainStatus.success);
+    frame(context);
+    assert(domain.advanceManual(250_000_000) == 250_000_000);
+    frame(context);
+    auto native = access.nativeInstance(handle);
+    sulfur_mat4d hip;
+    assert(sulfur_scene_instance_get_world_f64(native, occurrenceNamed(native, "Hip"), &hip, null)
+        == SULFUR_STATUS_SUCCESS);
+    assert(abs(hip.m[3] - 1) < 0.001);
+    sulfur_scene_camera_pose pose;
+    pose.origin = sulfur_vec3d(0, 0, 9);
+    access.prepareDetails(handle, pose);
+    assert(access.meshStatus(entity) == "LOD 0 · Near", access.meshStatus(entity));
+    pose.origin.z = 10;
+    access.prepareDetails(handle, pose);
+    assert(access.meshStatus(entity) == "LOD 1 · Far", access.meshStatus(entity));
+    foreach (name; ["Near", "Far"])
+    {
+        auto node = occurrenceNamed(native, name);
+        assert(sulfur_scene_instance_is_evaluated(native));
+        bool visible;
+        assert(sulfur_scene_instance_get_visible(native, node, &visible) == SULFUR_STATUS_SUCCESS);
+        assert(visible == (name == "Far"));
+        sulfur_vec3f[3] vertices;
+        assert(sulfur_scene_deform_cpu(native, node, vertices.ptr, null, null, 3) == SULFUR_STATUS_SUCCESS);
+        assert(abs(vertices[0].x - 1.25) < 0.001 && abs(vertices[0].y - 0.75) < 0.001, vertices.to!string);
+        float weight;
+        foreach (uint i; 0 .. 2)
+        {
+            assert(sulfur_scene_instance_get_morph(native, node, i, &weight) == SULFUR_STATUS_SUCCESS);
+            assert(weight == (i ? 0.75f : 0.25f));
+        }
+    }
+    auto edited = domain.components().get!SceneMountComponent(entity);
+    edited.lodThresholds = "-1";
+    frame(context);
+    assert(access.meshStatus(entity) == "LOD distances must be finite, positive and increasing");
+    edited.lodThresholds = "10";
+    edited.morphWeights = "Missing=1";
+    frame(context);
+    assert(access.meshStatus(entity) == "Missing morph: Missing");
+    edited.morphWeights = "Smile=0.5";
+    edited.skeletonRoot = "Lost";
+    frame(context);
+    assert(access.meshStatus(entity) == "Skeleton needs a skin and a unique root: Lost");
+    edited.skeletonRoot = "Hip";
+    edited.lodMeshes = "Near,Lost";
+    frame(context);
+    assert(access.meshStatus(entity) == "Missing or ambiguous LOD mesh: Lost");
+    edited.lodMeshes = "Near,Far";
+    frame(context);
+    pose.origin.z = 4;
+    access.prepareDetails(handle, pose);
+    assert(access.meshStatus(entity) == "LOD 0 · Near");
+    float smile;
+    assert(sulfur_scene_instance_get_morph(native, occurrenceNamed(native, "Near"), 0, &smile)
+        == SULFUR_STATUS_SUCCESS && smile == 0.5f);
 }
 
 unittest

@@ -426,6 +426,7 @@ interface EntityPreview
 /// no scene presentation provider is available.
 interface DomainViewport
 {
+    string meshStatus(size_t entity);
     void setListener(DomainViewportListener listener);
     /// Shows the domain at row `domain` of `composition`, replacing what was shown.
     void load(const ProjectComposition composition, size_t domain);

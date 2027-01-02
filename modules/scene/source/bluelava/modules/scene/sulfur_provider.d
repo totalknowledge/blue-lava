@@ -60,6 +60,8 @@ interface SulfurSceneAccess
     void restoreMaterials(SceneInstanceHandle instance);
     /// Names accepted by SceneEntityAssociation.playAnimation for this representation.
     string[] animationNames(EntityReference entity);
+    string meshStatus(EntityReference entity);
+    void prepareDetails(SceneInstanceHandle handle, sulfur_scene_camera_pose pose);
     sulfur_status evaluateDocument(sulfur_scene_instance* instance, double seconds);
 }
 
@@ -112,6 +114,51 @@ private final class CachedSceneDocument
     sulfur_scene_document* document;
     ResourceProviderRegistry providers;
     string rootLocation;
+    string[][string] targetNames;
+
+    // Some Sulfur importers expose glTF morph channels without extras.targetNames.
+    // Match by node name, since composition can renumber the meshes.
+    void readTargetNames(const(ubyte)[] bytes)
+    {
+        import std.json : parseJSON, JSONType;
+        import std.algorithm.searching : canFind;
+        import std.bitmanip : littleEndianToNative;
+        if (bytes.length >= 20 && bytes[0 .. 4] == cast(const(ubyte)[]) "glTF")
+        {
+            uint size = littleEndianToNative!uint(bytes[12 .. 16]);
+            if (size > bytes.length - 20)
+                return;
+            bytes = bytes[20 .. 20 + size];
+        }
+        if (!bytes.canFind(cast(const(ubyte)[]) "targetNames"))
+            return;
+        try
+        {
+            auto doc = parseJSON(cast(const(char)[]) bytes);
+            if (doc.type != JSONType.object || "nodes" !in doc || "meshes" !in doc)
+                return;
+            auto meshes = doc["meshes"].array;
+            foreach (node; doc["nodes"].array)
+            {
+                if ("name" !in node || "mesh" !in node)
+                    continue;
+                auto index = node["mesh"].integer;
+                if (index < 0 || index >= meshes.length || "extras" !in meshes[index])
+                    continue;
+                auto extras = meshes[index]["extras"];
+                if (extras.type != JSONType.object || "targetNames" !in extras)
+                    continue;
+                string[] names;
+                foreach (item; extras["targetNames"].array)
+                    names ~= item.str;
+                targetNames[node["name"].str] = names;
+            }
+        }
+        catch (Exception)
+        {
+            // Optional metadata must not prevent Sulfur from loading the scene.
+        }
+    }
     bool[string] dependencies;
 
     string[] takeDependencies()
@@ -338,6 +385,14 @@ private final class SulfurSceneLoader : ResourceLoader
             if (!committed)
                 destroySceneDocument(entry);
         }
+        auto asset = sulfur_scene_document_get_scene(entry.document);
+        if (asset !is null)
+            foreach (mesh; asset.meshes[0 .. asset.mesh_count])
+                if (mesh.morph_count)
+                {
+                    entry.readTargetNames(bytes);
+                    break;
+                }
         status = loadContext.dependOn(source);
         foreach (dependency; entry.takeDependencies())
         {
@@ -695,6 +750,9 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         string mountScene;
         string mountParent;
         bool defaultStarted;
+        MeshSettings details;
+        string detailProblem;
+        uint activeLevel = uint.max;
         SceneInstanceHandle host;
         Instance hostInstance;
         /// The entity waits for a host entity that holds an instance.
@@ -888,6 +946,8 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             releaseInstances(record);
         domains = null;
         instancesByHandle = null;
+        foreach (record; sceneEntityList)
+            clearDetails(record);
         sceneEntities = null;
         sceneEntityList = refreshedEntities = animatedEntities = particleEntities = null;
         followedEntities = unplacedEntities = null;
@@ -1351,6 +1411,291 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
                 return failure;
         ParticleEmitter* particles = keyOf(entity) in particleEmitters;
         return particles is null ? SceneFailure.init : (*particles).failure;
+    }
+
+    private struct Channel
+    {
+        uint occurrence, index;
+        float weight;
+    }
+
+    private static class MeshSettings
+    {
+        SceneMountComponent source;
+        ulong revision;
+        uint[] meshes;
+        string[] names;
+        string status;
+        Channel[] channels;
+        sulfur_scene_instance* selector;
+    }
+
+    private static void clearDetails(SceneEntity record)
+    {
+        if (record.details !is null)
+            sulfur_scene_instance_destroy(record.details.selector);
+        record.details = null;
+        record.detailProblem = null;
+        record.activeLevel = uint.max;
+    }
+
+    string meshStatus(EntityReference entity)
+    {
+        auto record = sceneEntity(entity);
+        if (record is null)
+            return null;
+        if (record.placementFailure.status != SceneStatus.success)
+            return record.placementFailure.describe();
+        if (record.detailProblem.length)
+            return record.detailProblem;
+        if (record.details !is null)
+            return record.details.status;
+        return null;
+    }
+
+    // An isolated Sulfur LOD group keeps the imported hierarchy intact. Reparenting
+    // the actual mesh nodes would change their joint transforms and clip mappings.
+    private static bool makeSelector(sulfur_scene_asset* asset, double[] distances, MeshSettings settings)
+    {
+        sulfur_scene* scene;
+        if (sulfur_scene_create(asset.coordinates, &scene) != SULFUR_STATUS_SUCCESS)
+            return false;
+        scope (exit) sulfur_scene_destroy(scene);
+        auto group = sulfur_scene_node_default();
+        group.lod = true;
+        group.lod_ranges = distances.ptr;
+        group.lod_range_count = cast(uint) distances.length;
+        uint root;
+        if (sulfur_scene_add_node(scene, &group, &root) != SULFUR_STATUS_SUCCESS)
+            return false;
+        foreach (i; 0 .. distances.length + 1)
+        {
+            auto child = sulfur_scene_node_default();
+            child.parent = root;
+            uint index;
+            if (sulfur_scene_add_node(scene, &child, &index) != SULFUR_STATUS_SUCCESS)
+                return false;
+        }
+        return sulfur_scene_instance_create(sulfur_scene_get_asset(scene), &settings.selector) == SULFUR_STATUS_SUCCESS;
+    }
+
+    private string bindDetails(SceneEntity record, sulfur_scene_instance* host, MeshSettings settings)
+    {
+        import std.string : split, strip;
+        import std.conv : ConvException;
+        auto source = settings.source;
+        auto mapping = new MountedAnimation;
+        mapping.mountDefinition = record.mountDefinition;
+        mapping.mountBatch = record.mountBatch;
+        mapping.mountBatchBase = record.mountBatchBase;
+        if (!mapMountedScene(host, mapping))
+            return "Cannot resolve mounted mesh asset";
+        auto asset = mapping.child;
+        uint[string] nodes;
+        foreach (uint i; 0 .. asset.node_count)
+        {
+            if (mapping.occurrences[i] == uint.max || asset.nodes[i].name is null)
+                continue;
+            string name = asset.nodes[i].name.fromStringz.idup;
+            nodes[name] = name in nodes ? uint.max : i;
+        }
+        uint skin = nodes.get(source.skinNode, uint.max);
+        if (source.skinNode.length)
+        {
+            if (skin == uint.max || asset.nodes[skin].mesh >= asset.mesh_count ||
+                asset.meshes[asset.nodes[skin].mesh].skin is null)
+                return "Missing or ambiguous skinned mesh node: " ~ source.skinNode;
+        }
+        if (source.skeletonRoot.length)
+        {
+            uint root = nodes.get(source.skeletonRoot, uint.max);
+            if (root == uint.max || skin == uint.max)
+                return "Skeleton needs a skin and a unique root: " ~ source.skeletonRoot;
+            auto binding = asset.meshes[asset.nodes[skin].mesh].skin;
+            foreach (joint; binding.joints[0 .. binding.joint_count])
+            {
+                uint node = joint.node;
+                if (binding.joints_are_definitions)
+                    node = sulfur_scene_next_occurrence(asset, node, uint.max);
+                while (node < asset.node_count && node != root)
+                    node = asset.nodes[node].parent;
+                if (node != root)
+                    return "Skin joint outside skeleton: " ~ source.skeletonRoot;
+            }
+        }
+        try
+        {
+            if (source.lodMeshes.length || source.lodThresholds.length)
+            {
+                foreach (part; source.lodMeshes.split(","))
+                {
+                    string name = part.strip;
+                    uint node = nodes.get(name, uint.max);
+                    if (!name.length || node == uint.max || asset.nodes[node].mesh >= asset.mesh_count)
+                        return "Missing or ambiguous LOD mesh: " ~ name;
+                    foreach (previous; settings.meshes)
+                    {
+                        auto current = mapping.occurrences[node];
+                        for (uint ancestor = current; ancestor != uint.max;
+                            ancestor = sulfur_scene_instance_parent(host, ancestor))
+                            if (ancestor == previous)
+                                return "LOD meshes must be distinct and independent: " ~ name;
+                        for (uint ancestor = previous; ancestor != uint.max;
+                            ancestor = sulfur_scene_instance_parent(host, ancestor))
+                            if (ancestor == current)
+                                return "LOD meshes must be distinct and independent: " ~ name;
+                    }
+                    settings.names ~= name;
+                    settings.meshes ~= mapping.occurrences[node];
+                }
+                double[] distances;
+                foreach (part; source.lodThresholds.split(","))
+                {
+                    double distance = part.strip.to!double;
+                    if (!isFinite(distance) || distance <= (distances.length ? distances[$-1] : 0))
+                        return "LOD distances must be finite, positive and increasing";
+                    distances ~= distance;
+                }
+                if (!distances.length || distances.length + 1 != settings.meshes.length)
+                    return "Supply one distance between each pair of LOD meshes";
+                if (!makeSelector(asset, distances, settings))
+                    return "Sulfur rejected the LOD group";
+            }
+            if (!source.morphWeights.length)
+                return null;
+            ResourceHandle resource;
+            SceneFailure failure;
+            if (!acquireScene(source.scene, resource, failure))
+                return failure.describe();
+            scope (exit) resource.release();
+            auto document = cast(CachedSceneDocument) resource.object();
+            bool[string] seen;
+            foreach (entry; source.morphWeights.split(","))
+            {
+                auto pair = entry.split("=");
+                if (pair.length != 2 || !pair[0].strip.length)
+                    return "Use morph name=weight";
+                string name = pair[0].strip;
+                if (name in seen)
+                    return "Repeated morph: " ~ name;
+                seen[name] = true;
+                float weight = pair[1].strip.to!float;
+                if (!isFinite(weight))
+                    return "Invalid weight for " ~ name;
+                auto before = settings.channels.length;
+                foreach (i, occurrence; mapping.occurrences)
+                {
+                    if (occurrence == uint.max)
+                        continue;
+                    bool selected = !source.skinNode.length && !settings.meshes.length || i == skin;
+                    foreach (level; settings.meshes)
+                        selected |= occurrence == level;
+                    if (!selected)
+                        continue;
+                    auto mesh = sulfur_scene_node_mesh(host, occurrence);
+                    if (mesh is null)
+                        continue;
+                    string[] aliases;
+                    if (asset.nodes[i].name !is null)
+                        aliases = document.targetNames.get(asset.nodes[i].name.fromStringz.idup, null);
+                    foreach (uint channel; 0 .. mesh.morph_count)
+                    {
+                        auto label = mesh.morphs[channel].name.fromStringz;
+                        if (!label.length && aliases.length == mesh.morph_count)
+                            label = aliases[channel];
+                        if (label == name)
+                        {
+                            if (weight < mesh.morphs[channel].min_weight || weight > mesh.morphs[channel].max_weight)
+                                return "Weight outside morph range: " ~ name;
+                            settings.channels ~= Channel(occurrence, channel, weight);
+                        }
+                    }
+                }
+                if (before == settings.channels.length)
+                    return "Missing morph: " ~ name;
+            }
+        }
+        catch (ConvException)
+            return "Invalid numeric morph weight or LOD distance";
+        return null;
+    }
+
+    private void applyMeshSettings()
+    {
+        foreach (record; sceneEntityList)
+        {
+            if (!record.placed() || record.mountDefinition == uint.max)
+                continue;
+            auto mount = componentOf!"mountComponent"(record);
+            if (mount is null)
+                continue;
+            auto settings = record.details;
+            if (settings is null && !mount.skinNode.length && !mount.skeletonRoot.length &&
+                !mount.morphWeights.length && !mount.lodMeshes.length && !mount.lodThresholds.length)
+                continue;
+            auto host = record.hostInstance.native;
+            auto revision = sulfur_scene_instance_structure_revision(host);
+            if (settings is null || settings.revision != revision || settings.source != *mount)
+            {
+                if (settings !is null && settings.revision == revision && !record.detailProblem.length)
+                {
+                    foreach (node; settings.meshes)
+                        sulfur_scene_instance_set_hidden(host, node, false);
+                    foreach (channel; settings.channels)
+                    {
+                        auto mesh = sulfur_scene_node_mesh(host, channel.occurrence);
+                        if (mesh !is null && channel.index < mesh.morph_count)
+                            sulfur_scene_instance_set_morph(host, channel.occurrence, channel.index,
+                                mesh.morphs[channel.index].default_weight);
+                    }
+                }
+                clearDetails(record);
+                settings = record.details = new MeshSettings;
+                settings.source = *mount;
+                settings.revision = revision;
+                record.detailProblem = bindDetails(record, host, settings);
+            }
+            if (!record.detailProblem.length)
+                foreach (channel; settings.channels)
+                    if (sulfur_scene_instance_set_morph(host, channel.occurrence, channel.index, channel.weight)
+                        != SULFUR_STATUS_SUCCESS)
+                        record.detailProblem = "Sulfur rejected morph weight";
+        }
+    }
+
+    void prepareDetails(SceneInstanceHandle handle, sulfur_scene_camera_pose pose)
+    {
+        sulfur_scene_instance* changed;
+        foreach (record; sceneEntityList)
+        {
+            auto settings = record.details;
+            if (record.host != handle || settings is null || settings.selector is null || record.detailProblem.length)
+                continue;
+            auto host = record.hostInstance.native;
+            sulfur_mat4d world, geometry;
+            sulfur_vec3d origin;
+            if (settings.revision != sulfur_scene_instance_structure_revision(host) ||
+                sulfur_scene_instance_get_world_f64(host, record.occurrence, &world, &geometry) != SULFUR_STATUS_SUCCESS ||
+                sulfur_transform_point_f64(world, sulfur_vec3d(0, 0, 0), &origin) != SULFUR_STATUS_SUCCESS)
+                continue;
+            auto relative = pose;
+            relative.origin.x -= origin.x;
+            relative.origin.y -= origin.y;
+            relative.origin.z -= origin.z;
+            uint level;
+            if (sulfur_scene_instance_evaluate_camera(settings.selector, &relative) != SULFUR_STATUS_SUCCESS ||
+                sulfur_scene_instance_lod_level(settings.selector, 0, &level) != SULFUR_STATUS_SUCCESS)
+                continue;
+            if (record.activeLevel == level)
+                continue;
+            changed = host;
+            record.activeLevel = level;
+            settings.status = "LOD " ~ level.to!string ~ " · " ~ settings.names[level];
+            foreach (index, node; settings.meshes)
+                sulfur_scene_instance_set_hidden(host, node, index != level);
+        }
+        if (changed !is null)
+            sulfur_scene_instance_update(changed);
     }
 
     string[] animationNames(EntityReference entity)
@@ -2913,6 +3258,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
         Instance target = find(record.host);
         if (target !is null && record.mountDefinition != uint.max)
             removedMounts ~= RemovedMount(record.host, record.mountGroup, record.mountDefinition);
+        clearDetails(record);
         record.host = SceneInstanceHandle.init;
         record.hostInstance = null;
         ++associationRevision;
@@ -4049,6 +4395,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
                 record.instance = SceneInstanceHandle.init;
             if (record.host == instance)
             {
+                clearDetails(record);
                 placedNodes.remove(NodeKey(instance.value, record.occurrence));
                 record.host = SceneInstanceHandle.init;
                 record.hostInstance = null;
@@ -4288,6 +4635,7 @@ final class SulfurSceneModule : EngineModule, ScriptBindingProvider, ModuleLifec
             sulfur_status animated = self.applyMountedAnimations();
             if (animated != SULFUR_STATUS_SUCCESS)
                 return animated;
+            self.applyMeshSettings();
             self.reportTransforms();
             sulfur_status particles = self.advanceParticles();
             if (particles != SULFUR_STATUS_SUCCESS)

@@ -90,6 +90,10 @@ bluelavacli reimport . @scene:models/hero.glb ../art/hero.glb
 bluelavacli reimport . @scene:models/hero.glb
 ```
 
+For an animated model, select **scene.mount** in the hierarchy. Set **Skin mesh node** to a skinned node such as `Near` and **Skeleton root** to its imported joint ancestor, such as `Hip`. Sulfur keeps the imported bind matrices and joint weights. Set **Morphs** to `Smile=0.25, Blink=0.75` to override those channels after clip sampling. Clear the field to use the clip and asset defaults.
+
+For distance-based detail, put independent mesh nodes from the same asset in **LOD meshes**, for example `Near,Mid,Far`. Enter `10,30` in **LOD distances**. Each threshold must be positive and greater than the previous one. Zoom the camera to see the active level in the inspector. At 10 host units from the mount origin, Sulfur selects Mid. At 30 it selects Far. Missing or ambiguous node names and invalid settings appear in the same inspector.
+
 To inspect one entity, double-click it in the Domain Modeler hierarchy or select it and choose **Preview entity** in the Property Inspector. A single click still selects for editing. The preview shows the entity's fields beside the model. Click a field to see its full value. Drag to orbit, Shift-drag to pan, scroll to zoom and use **Frame** to recenter. Toggle individual meshes, the grid or **Isolate** to compare the entity with its surroundings.
 
 Pick a named clip, set **Loop** and **Sound**, then press **Play**. Sound uses the entity's attached audio source with its volume and pitch. Choose **Sound only** to audition it separately. **Stop** ends playback. Closing the preview restores the editor camera and scene without writing to the prefab.

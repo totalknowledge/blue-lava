@@ -2057,6 +2057,15 @@ ComponentProperty[] componentProperties(string typeIdentifier, JSONValue propert
                 propertyEditor(value));
         }
     }
+    if (typeIdentifier == sceneMountComponentType)
+    {
+        foreach (i, key; ["skinNode", "skeletonRoot", "morphWeights", "lodMeshes", "lodThresholds"])
+        {
+            auto label = ["Skin mesh node", "Skeleton root", "Morphs (Smile=1, Blink=0)",
+                "LOD meshes (near, far)", "LOD distances (10, 30)"][i];
+            result ~= ComponentProperty(key, label, saved.get(key, JSONValue("")), PropertyEditor.text);
+        }
+    }
     foreach (key; saved.keys.sort)
     {
         if (!result.canFind!(property => property.key == key))
