@@ -380,3 +380,160 @@ unittest
     assert(audio.play(music) == AudioStatus.notFound && audition.auditionLevel("master") == AudioLevel.init);
     assert(audition.renderAudition(samples) == AudioStatus.unavailable);
 }
+
+// Groups feed other groups through ordered effects, and the Player mixes them as the audition does.
+unittest
+{
+    import std.math : isFinite, log10;
+
+    auto engine = EngineContext.create(EngineConfig.init);
+    scope (exit) engine.destroy();
+    engine.modules().setExecutionEnvironment(ModuleExecutionEnvironment.server);
+    auto game = new MixProvider;
+    assert(engine.resources().add("audio-test", new SampleProvider));
+    assert(engine.resources().add("game", game));
+    assert(engine.modules().registerDescriptor(sulfurAudioModuleDescriptor(engine)) ==
+        ModuleRegistrationStatus.success);
+    assert(engine.modules().activateCapabilities([audioCapability]) == ModuleActivationStatus.success);
+    auto audio = cast(AudioCapability) engine.modules().capabilityProvider(audioCapability);
+    auto audition = cast(AudioMixAudition) audio;
+    DomainConfig config;
+    config.identifier = config.name = config.description = "routed";
+    Domain domain;
+    assert(engine.domains().create(config, domain) == DomainStatus.success);
+
+    SoundSourceComponent loop(string group)
+    {
+        SoundSourceComponent source = {resource: "audio-test://sample", group: group, looping: true};
+        return source;
+    }
+    // What the mixer plays, after the gains have settled.
+    float[] samples = new float[2 * 4800];
+    SoundHandle[string] sounds;
+    float mixed(const AudioMix mix, string[] muted = null, string[] soloed = null)
+    {
+        assert(audition.setAuditionMix(mix, muted, soloed) == AudioStatus.success);
+        foreach (_; 0 .. 3)
+            assert(audition.renderAudition(samples) == AudioStatus.success);
+        return samples.loudest;
+    }
+    assert(audition.beginAudition(false) == AudioStatus.success);
+    foreach (group; ["steps", "effects", "music"])
+    {
+        SoundHandle made;
+        assert(audition.createAuditionSound(loop(group), made) == AudioStatus.success);
+        sounds[group] = made;
+        assert(audio.play(sounds[group]) == AudioStatus.success);
+    }
+    AudioMix mix;
+    float full = mixed(mix) / 3;
+    assert(full > 0.1);
+
+    // Steps go through the effects group and its level, and music does not.
+    mix.parents["steps"] = "effects";
+    mix.groups["effects"] = 0.5;
+    assert(near(mixed(mix), 2 * full));
+    assert(near(audition.auditionLevel("steps").peak, full) && near(audition.auditionLevel("effects").peak, full));
+    assert(near(mixed(mix, ["effects"]), full) && near(mixed(mix, ["steps"]), 1.5 * full));
+    // Solo of a group lets it through the groups it feeds, without their own sounds.
+    assert(near(mixed(mix, null, ["steps"]), 0.5 * full));
+    assert(near(mixed(mix, null, ["effects"]), full) && near(mixed(mix, null, ["music"]), full));
+    assert(mixed(mix, ["effects"], ["steps"]) == 0);
+
+    // A loop is refused, and the mix before it goes on.
+    auto looped = mix.dup;
+    looped.parents["effects"] = "steps";
+    assert(looped.loop().length && audition.setAuditionMix(looped, null, null) == AudioStatus.invalid);
+    assert(audition.renderAudition(samples) == AudioStatus.success && samples.loudest == 0);
+
+    // The sound is constant, which an equalizer treats as its lowest frequency.
+    AudioEffect eq = {type: "eq", settings: ["low": -20]};
+    AudioMix alone;
+    alone.groups = ["steps": 0, "effects": 0];
+    alone.effects["music"] = [eq];
+    assert(near(mixed(alone), full / 10));
+    alone.effects["music"][0].settings = ["low": 0, "mid": 12, "high": 12];
+    assert(near(mixed(alone), full));
+    alone.effects["music"][0].settings = ["low": -20];
+    alone.effects["music"][0].enabled = false;
+    assert(near(mixed(alone), full));
+    alone.effects["music"] = [AudioEffect("chorus", true, null, `{"type":"chorus"}`)];
+    assert(near(mixed(alone), full), "an unsupported effect passes the sound on");
+
+    // The compressor takes three quarters off what is over its threshold.
+    AudioEffect compressor = {type: "compressor", settings: ["threshold": -20, "ratio": 4, "attack": 1, "release": 10]};
+    alone.effects["music"] = [compressor];
+    double over = 20 * log10(full) + 20;
+    assert(over > 0 && near(20 * log10(mixed(alone)), -20 + over / 4));
+    // The order matters: 20 dB less brings the sound under the threshold, before it but not after it.
+    alone.effects["music"] = [eq.dup, compressor.dup];
+    assert(near(mixed(alone), full / 10));
+    alone.effects["music"] = [compressor.dup, eq.dup];
+    assert(mixed(alone) < full / 15);
+
+    // A limiter at the end holds everything under its ceiling.
+    AudioMix loud;
+    loud.groups = ["music": 4, "steps": 4];
+    loud.effects["master"] = [AudioEffect("limiter", true, ["ceiling": -6])];
+    float limited = mixed(loud);
+    assert(limited > 0.45 && limited <= 0.5013, "0.5 is -6 dB");
+
+    // The reverb still sounds after its sound stopped, then fades.
+    AudioMix wet;
+    wet.effects["music"] = [AudioEffect("reverb", true, ["decay": 0.3, "mix": 50])];
+    assert(mixed(wet) > 0);
+    foreach (sound; sounds.byValue)
+        assert(audio.stop(sound) == AudioStatus.success);
+    assert(audition.renderAudition(samples) == AudioStatus.success);
+    float tail = samples.loudest;
+    assert(tail > 0.0005 && tail.isFinite);
+    foreach (_; 0 .. 20)
+        assert(audition.renderAudition(samples) == AudioStatus.success);
+    assert(samples.loudest < tail / 10);
+    audition.endAudition();
+
+    // The saved mix sounds the same in the game.
+    enum chain = `"effects":[{"type":"eq","low":-3},{"type":"chorus"},{"type":"compressor"}]`;
+    game.mix = `{"formatVersion":1,"master":0.8,"masterEffects":[{"type":"limiter","ceiling":-6}],"groups":{
+        "steps":{"gain":0.9,"parent":"effects"},"effects":{"gain":0.5,` ~ chain ~ `},"music":{"gain":1.5}}}`;
+    AudioMix saved;
+    assert(parseAudioMix(game.mix, saved) is null);
+    assert(audition.beginAudition(false) == AudioStatus.success);
+    assert(audition.setAuditionMix(saved, null, null) == AudioStatus.success);
+    assert(domain.start() == DomainStatus.success);
+    SoundHandle[string] played;
+    foreach (group; ["steps", "effects", "music"])
+    {
+        SoundHandle made;
+        assert(audition.createAuditionSound(loop(group), made) == AudioStatus.success);
+        sounds[group] = made;
+        assert(audio.createSound(config.identifier, loop(group), made) == AudioStatus.success);
+        played[group] = made;
+        assert(audio.play(sounds[group]) == AudioStatus.success && audio.play(played[group]) == AudioStatus.success);
+    }
+    float[] player;
+    assert(audition.renderAudition(samples) == AudioStatus.success);
+    assert(audio.render(config.identifier, samples.length / 2, player) == AudioStatus.success);
+    assert(player == samples && player.loudest > 0.1);
+    audition.endAudition();
+
+    // The player's volume follows the limiter, and scripts see their own gains.
+    float settled()
+    {
+        foreach (_; 0 .. 4)
+            assert(audio.render(config.identifier, 4800, player) == AudioStatus.success);
+        return player.loudest;
+    }
+    float before = settled(), gain;
+    assert(audio.setMasterGain(0.5) == AudioStatus.success && near(settled(), before / 2));
+    assert(audio.setMasterGain(1) == AudioStatus.success);
+    assert(audio.setGroupGain(config.identifier, "music", 0) == AudioStatus.success);
+    assert(audio.groupGain(config.identifier, "music", gain) == AudioStatus.success && gain == 0);
+    assert(audio.stop(played["steps"]) == AudioStatus.success && audio.stop(played["effects"]) == AudioStatus.success);
+    assert(settled() == 0 || player.loudest < 1e-4);
+    // A playing sound can change to a group that is mixed elsewhere, and to none.
+    assert(audio.setGroup(played["music"], "voice") == AudioStatus.success && near(settled(), 0.8 * full));
+    assert(audio.setGroup(played["music"], "master") == AudioStatus.success && near(settled(), 0.8 * full));
+    assert(audio.setGroup(played["music"], "steps") == AudioStatus.success && settled() > 0.01);
+    assert(domain.stop() == DomainStatus.success);
+}

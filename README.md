@@ -176,10 +176,13 @@ Every sound plays in a group: the **Group** of its audio source, `ui` for the so
 - Pick a sound in several groups and choose **Play** to hear them together, for example a music loop under a button click. Drag a level while they play. Spatial sounds play without their position here.
 - The meters show the peak of each group and of everything together. **Clip** and a red meter mean that the sound went over full scale and distorts; turn something down, then choose **Clear clip lights**.
 - **Mute** and **Solo** help you listen. Like the sounds you play here, they are never saved.
-- **Add group** adds a group that only scripts use.
-- **Save mix** writes the levels to `audio/mix.json`, and Undo takes them back. **Cancel** changes nothing.
+- **Add group** adds a group that only scripts use, or one that other groups feed.
+- **Routing and effects of** picks a group or the master. **goes to** sends the group into another group instead of straight to the master, so `music` and `ambience` can share the level and effects of one `world` group. Designer does not let you choose a group that would make a loop.
+- **Add effect** adds an equalizer, compressor, reverb or limiter. Sound passes the effects from top to bottom, and then the group's level. The master's effects come after its level, so a limiter there catches everything. **Up** and **Down** change the order, and **Turn off** lets you compare. You hear each change at once.
+- An effect that this version does not know is marked **not supported**. It is left out of the sound and kept in the file.
+- **Save mix** writes the levels, routing and effects to `audio/mix.json`, and Undo takes them back. **Cancel** changes nothing.
 
-There is one mix for the whole game. The player's volume settings and the gains that scripts set multiply its levels and do not change them. A game without `audio/mix.json` plays every group at 100%, and a running game reads a changed mix the next time a domain starts.
+There is one mix for the whole game, and the Player plays it with the same code as the mixer. The player's volume settings and the gains that scripts set multiply its levels and do not change them. A game without `audio/mix.json` plays every group at 100% without effects. A game reads the mix when it starts, so restart a running game to hear a saved change there.
 
 In **Input**, choose **Add context**, **Add action** and **Add key** to set up a game’s keyboard controls. An action can use one key, two keys for an amount or four keys for a direction, each with optional Ctrl, Shift, Alt or Super. Designer refuses duplicate identifiers and marks keys that trigger two actions in the same context. The controls are stored in the game’s `input/` folder, and Designer lists them in the manifest. Gamepad and mouse bindings show in the list and stay as they are in the file. Scripts read an action by its identifier, for example with `input_action_active`, once `scripting.api.input` is on in the game’s configuration.
 

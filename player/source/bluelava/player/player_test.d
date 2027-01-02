@@ -4149,6 +4149,11 @@ unittest
     float full = loudness(null);
     assert(full > 0.1);
     assert(isClose(loudness(`{"formatVersion":1,"master":0.5,"groups":{"music":{"gain":0.5}}}`), full * 3 / 8, 1e-3));
+    // Music goes through another group, and a limiter holds both sounds.
+    assert(isClose(loudness(`{"formatVersion":1,"groups":{"music":{"gain":0.5,"parent":"world"},
+        "world":{"gain":0.5}}}`), full * 5 / 8, 1e-3));
+    float limited = loudness(`{"formatVersion":1,"masterEffects":[{"type":"limiter","ceiling":-20}]}`);
+    assert(limited > 0.05 && limited <= 0.1003);
 }
 
 // A headless system hands work to Sulfur and collects it on a later tick.

@@ -11796,7 +11796,7 @@ unittest
     verify(true);
 }
 
-// The audio mixer opens from an audio source, plays its groups together and saves only their levels.
+// The audio mixer opens from an audio source, plays its groups together and saves only the mix.
 unittest
 {
     import bluelava.designer.mixer : mixPath;
@@ -11820,9 +11820,8 @@ unittest
         void endAudition() { running = false; sounds = null; }
         AudioStatus setAuditionMix(const AudioMix next, const string[] mutedNow, const string[] soloedNow)
         {
-            mix = AudioMix(next.master);
-            foreach (name, gain; next.groups)
-                mix.groups[name] = gain;
+            assert(next.loop() is null);
+            mix = next.dup;
             muted = mutedNow.dup;
             soloed = soloedNow.dup;
             return AudioStatus.success;
@@ -11980,6 +11979,58 @@ unittest
     assert(audio.mix.gain("music") == 0.7f && ui.created[mixerControl(music, "level")].value.to!int == 70);
     assert(ui.created[mixerControl(2, "name")].text == "voice");
     send(UiEventKind.modalDismissed, mixerDialog);
+
+    // A group feeds another one, and what would go round in a loop cannot be chosen.
+    open();
+    string[] listed(string control) { return ui.dropdownLabels[control]; }
+    string[] chain()
+    {
+        import std.algorithm.iteration : filter;
+        return ui.itemsByControl.get(mixerEffects, null).map!(id => ui.items[id].text).array;
+    }
+    assert(listed(mixerChannel) == ["music → Master", "ui → Master", "voice → Master", "Master"]);
+    assert(ui.dropdownChoice[mixerChannel] == 1 && listed(mixerParent) == ["Master", "ui", "voice"]);
+    send(UiEventKind.dropdownSelectionChanged, mixerParent, 0, 3);
+    assert(audio.mix.parent("music") == "ui" && listed(mixerChannel)[0] == "music → ui");
+    send(UiEventKind.dropdownSelectionChanged, mixerChannel, 0, 2);
+    assert(listed(mixerParent) == ["Master", "music (would loop)", "voice"]);
+    send(UiEventKind.dropdownSelectionChanged, mixerParent, 0, 2);
+    assert(audio.mix.parent("ui") is null && ui.texts[mixerStatus].canFind("loop"));
+
+    // Effects are added, ordered, set and turned off, and every change is heard at once.
+    assert(!chain().length && ui.texts[mixerSettingsNote].canFind("No effects"));
+    foreach (kind; [1, 2])
+    {
+        ui.dropdownChoice[mixerEffectKind] = kind;
+        controller.onUiEvent(buttonEvent(mixerEffectAdd));
+    }
+    assert(chain() == ["1.  Equalizer", "2.  Compressor"]);
+    controller.onUiEvent(buttonEvent(mixerEffectUp));
+    assert(chain() == ["1.  Compressor", "2.  Equalizer"]);
+    send(UiEventKind.sliderPreviewChanged, mixerSetting(0, "value"), -30);
+    assert(audio.mix.effects["ui"].map!(item => item.type).array == ["compressor", "eq"]);
+    assert(audio.mix.effects["ui"][0].setting("threshold") == -30);
+    send(UiEventKind.collectionSelectionChanged, mixerEffects, 0, mixerEffectRow + 1);
+    controller.onUiEvent(buttonEvent(mixerEffectSwitch));
+    assert(chain()[1] == "2.  Equalizer (off)" && !audio.mix.effects["ui"][1].enabled);
+    send(UiEventKind.dropdownSelectionChanged, mixerChannel, 0, 4);
+    assert(!chain().length && listed(mixerParent) == ["The speakers"]);
+    ui.dropdownChoice[mixerEffectKind] = 4;
+    controller.onUiEvent(buttonEvent(mixerEffectAdd));
+    save();
+    AudioMix kept;
+    assert(parseAudioMix(readText(mix), kept) is null, readText(mix));
+    assert(kept.effects["ui"][0].type == "compressor" && kept.effects["ui"][0].setting("threshold") == -30);
+    assert(kept.effects["ui"][1].type == "eq" && !kept.effects["ui"][1].enabled);
+    assert(kept.parents == ["music": "ui"] && kept.effects["master"][0].type == "limiter");
+
+    // An effect from a newer version is named and kept.
+    write(mix, `{"formatVersion":1,"groups":{"music":{"gain":1,"effects":[{"type":"chorus","depth":3}]}}}`);
+    open();
+    assert(ui.texts[mixerStatus].canFind("chorus on music") && chain()[0].canFind("not supported"));
+    assert(ui.texts[mixerSettingsNote].canFind("cannot play chorus"));
+    save();
+    assert(parseJSON(readText(mix))["groups"]["music"]["effects"][0]["depth"].integer == 3);
 
     // A damaged file is named, and stays until the person saves over it.
     write(mix, "{");
