@@ -266,7 +266,7 @@ private int runDesigner(const DesignerOptions options)
         (const(char)[] text) { controller.appendOutput(text); },
         (int status) { controller.buildFinished(status); });
     scope (exit) process.cancel();
-    controller = new DesignerController(ui, process, cliExecutable, projects);
+    controller = new DesignerController(ui, process, cliExecutable, projects, context.types());
     controller.attachFolderOpener((string path, out string openError) => openFolder(path, openError));
     ProjectSourceProvider source;
     SulfurDomainViewport viewport = startViewport(context, ui, source);

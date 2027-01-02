@@ -43,6 +43,21 @@ private UiEvent buttonEvent(string identifier)
     return event;
 }
 
+private void pickAttachment(DesignerController controller, FakeUi ui, string query,
+    string relationship = "", string name = "")
+{
+    controller.onUiEvent(buttonEvent(entityAdd));
+    ui.texts[attachSearch] = query;
+    UiEvent search;
+    search.controlIdentifier = attachSearch;
+    search.kind = UiEventKind.textChanged;
+    controller.onUiEvent(search);
+    assert(ui.itemsByControl[attachList].length, query);
+    ui.texts[attachRelation] = relationship;
+    ui.texts[attachName] = name;
+    controller.onUiEvent(dialogEvent(attachDialog));
+}
+
 private UiEvent dialogEvent(string identifier)
 {
     UiEvent event;
@@ -441,8 +456,7 @@ unittest
 
     openDesigner();
     selectRow("Crate");
-    assert(ui.texts[modelerDynamicBodyIdentifier] == "Add dynamic body");
-    controller.onUiEvent(buttonEvent(modelerDynamicBodyIdentifier));
+    pickAttachment(controller, ui, "Dynamic body");
     assert(hasComponent("crate", physicsBodyComponentType) && hasComponent("crate", physicsColliderComponentType));
     assert(jsonLong(component("crate", physicsBodyComponentType)["properties"]["motion"]) ==
         cast(long) PhysicsMotion.dynamicBody);
@@ -451,9 +465,14 @@ unittest
     assert(component("crate", transformComponentType)["properties"]["authority"].str == "physics");
     assert(jsonLong(component("crate", physicsBodyComponentType)["properties"]["y"]) == 3);
     assert(parseJSON(readText(manifestPath))["optionalCapabilities"].array.canFind(JSONValue("bluelava.physics")));
-    assert(ui.texts[modelerDynamicBodyIdentifier] == "Remove dynamic body");
-
-    controller.onUiEvent(buttonEvent(modelerDynamicBodyIdentifier));
+    assert(ui.texts[entityRemove] == "Remove body and collider");
+    selectRow("physics.collider");
+    controller.onUiEvent(buttonEvent(entityRemove));
+    assert(hasComponent("crate", physicsColliderComponentType));
+    assert(ui.texts[statusIdentifier].canFind("together"));
+    selectRow("physics.body");
+    controller.onUiEvent(buttonEvent(entityRemove));
+    assert(!hasComponent("crate", physicsColliderComponentType));
     assert(!hasComponent("crate", physicsBodyComponentType));
     assert(component("crate", transformComponentType)["properties"]["authority"].str == "gameplay");
     assert(controller.undo() && hasComponent("crate", physicsBodyComponentType));
@@ -476,7 +495,13 @@ unittest
     assert(physicsProblems(composition).length == 0, physicsProblems(composition).to!string);
 
     selectRow("Crate");
-    controller.onUiEvent(buttonEvent(modelerDynamicBodyIdentifier));
+    // Simulate a prefab edited outside the Inspector. The Inspector removes the pair together.
+    import bluelava.designer.projects : removeComponent;
+    size_t bodyIndex;
+    foreach (i, c; parseJSON(readText(prefabPath))["entities"][1]["components"].array)
+        if (c["typeIdentifier"].str == physicsBodyComponentType) bodyIndex = i;
+    assert(removeComponent(prefabPath, "crate", bodyIndex, error), error);
+    openDesigner();
     assert(!hasComponent("crate", physicsBodyComponentType) && hasComponent("crate", physicsColliderComponentType));
     controller.startDesignerCommand(DesignerCommand.run);
     assert(ui.texts[statusIdentifier].canFind("collider without a physics body"), ui.texts[statusIdentifier]);

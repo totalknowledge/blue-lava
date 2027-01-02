@@ -74,9 +74,33 @@ unittest
         assert(readText(file).canFind("content://@asset:icons/start.png"));
         assert(readText(file).canFind("\"play.png\""));
     }
+    import bluelava.designer.projects : linkScreen;
+    import bluelava.wardrobe.resource : WardrobeResourceProvider;
+    import bluelava.core.prefab_model : Prefab;
+    foreach (name; ["a", "b"])
+        assert(linkScreen(root, "content://@ui:" ~ name, null, null, error), error);
+    auto index = EntityResources.scan(root);
+    assert(index.owners["asset/icons/start.png"].length == 2);
+    assert(index.affected("asset/icons/start.png").canFind("screen-a"));
     auto cooker = new ContentCooker;
     auto report = cooker.cookProject(project);
     assert(report.ok, report.diagnostics.to!string);
+    {
+        auto db = WardrobeResourceProvider.open(report.packages[0].databasePath);
+        assert(db !is null);
+        scope (exit) db.destroy();
+        string[] assets;
+        assert(db.listPointers("asset", assets, error), error);
+        assert(assets.length, "Missing packaged artwork");
+        foreach (pointer; assets)
+            assert(pointer in index.paths && index.paths[pointer] in index.owners, pointer);
+        foreach (name; ["a", "b"])
+        {
+            Prefab prefab;
+            assert(db.loadPrefab("screen-" ~ name, prefab, error), error);
+            assert(prefab.entities[0].interfaces == ["content://@ui:" ~ name]);
+        }
+    }
     // Opt in on a desktop with a window system and a development Player.
     auto player = environment.get("BLUELAVA_ASSET_TEST_PLAYER", "");
     if (player.length)
@@ -100,4 +124,53 @@ unittest
     assert(deletion.ready, deletion.report);
     assert(applyAsset(deletion, false, error) && !exists(target), error);
     assert(applyAsset(deletion, true, error) && read(target) == data, error);
+}
+
+
+unittest
+{
+    import bluelava.designer.projects : linkScreen, updateScreenLinks;
+    auto root = buildPath(tempDir, randomUUID().toString());
+    foreach (folder; ["prefab", "ui", "scene", "asset/tiles", "asset/atlases",
+        "asset/sprites", "asset/sprite-clips", "asset/fonts", "asset/backgrounds", "audio"])
+        mkdirRecurse(buildPath(root, folder));
+    scope (exit) rmdirRecurse(root);
+
+    auto path = buildPath(root, "prefab", "level.json");
+    write(path, `{"identifier":"level","entities":[{"localId":"hero","name":"Hero","components":[
+        {"typeIdentifier":"mesh","properties":{"scene":"content://@scene:hero.glb"}},
+        {"typeIdentifier":"clips","properties":{"scene":"content://@asset:sprite-clips/run.gltf"}},
+        {"typeIdentifier":"map","properties":{"scene":"content://@asset:tiles/garden.x3d"}}]},
+        {"localId":"menu","name":"Menu"}]}`);
+    write(buildPath(root, "ui", "start.json"), `{"identifier":"start","root":{
+        "skin":"content://@asset:backgrounds/sky.svg",
+        "font":"content://@asset:fonts/title.ttf","skins":[{"resource":"content://@asset:play.svg"}],
+        "actions":[{"target":"content://@audio:click.wav"}]}}`);
+    write(buildPath(root, "asset", "sprite-clips", "run.gltf"),
+        `{"extras":{"images":["sprites/1.png","sprites/2.png"]}}`);
+    write(buildPath(root, "asset", "tiles", "garden.json"), `{"image":"atlases/tiles.png"}`);
+    foreach (file; ["scene/hero.glb", "asset/sprites/1.png", "asset/sprites/2.png",
+        "asset/atlases/tiles.png", "asset/tiles/garden.x3d", "asset/fonts/title.ttf",
+        "asset/backgrounds/sky.svg", "asset/play.svg"])
+        write(buildPath(root, file), "fixture");
+    string error;
+    foreach (id; ["hero", "menu"])
+        assert(linkScreen(root, "content://@ui:start", path, id, error), error);
+    assert(!linkScreen(root, "content://@ui:start", path, "hero", error));
+
+    auto index = EntityResources.scan(root);
+    assert(!index.incomplete);
+    auto uses = index.uses[EntityResources.key(path, "hero")];
+    foreach (kind; ["Model", "Sprite sheet / sequence", "Tile atlas", "Screen", "TTF font", "SVG skin",
+        "Background", "Audio"])
+        assert(uses.canFind!(item => item.kind == kind), kind);
+    assert(uses.canFind!(item => item.path == "audio/click.wav" && item.details == "Missing"));
+    assert(index.owners["asset/sprites/2.png"].length == 1);
+    assert(index.owners["asset/atlases/tiles.png"].length == 1);
+    assert(index.owners["asset/play.svg"].length == 2);
+    assert(!previewAsset(root, "asset/sprites/1.png", "asset/sprites/start.png", false).ready);
+    assert(updateScreenLinks(root, "content://@ui:start", "content://@ui:title", error), error);
+    assert(readText(path).canFind("@ui:title") && !readText(path).canFind("@ui:start"));
+    assert(updateScreenLinks(root, "content://@ui:title", null, error), error);
+    assert(!readText(path).canFind("@ui:"));
 }
