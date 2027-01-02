@@ -74,9 +74,28 @@ unittest
         assert(readText(file).canFind("content://@asset:icons/start.png"));
         assert(readText(file).canFind("\"play.png\""));
     }
+    import bluelava.designer.projects : linkScreen;
+    import bluelava.wardrobe.resource : WardrobeResourceProvider;
+    import bluelava.core.prefab_model : Prefab;
+    foreach (name; ["a", "b"])
+        assert(linkScreen(root, "content://@ui:" ~ name, null, null, error), error);
+    auto index = EntityResources.scan(root);
+    assert(index.owners["asset/icons/start.png"].length == 2);
+    assert(index.affected("asset/icons/start.png").canFind("screen-a"));
     auto cooker = new ContentCooker;
     auto report = cooker.cookProject(project);
     assert(report.ok, report.diagnostics.to!string);
+    {
+        auto db = WardrobeResourceProvider.open(report.packages[0].databasePath);
+        assert(db !is null);
+        scope (exit) db.destroy();
+        foreach (name; ["a", "b"])
+        {
+            Prefab prefab;
+            assert(db.loadPrefab("screen-" ~ name, prefab, error), error);
+            assert(prefab.entities[0].interfaces == ["content://@ui:" ~ name]);
+        }
+    }
     // Opt in on a desktop with a window system and a development Player.
     auto player = environment.get("BLUELAVA_ASSET_TEST_PLAYER", "");
     if (player.length)

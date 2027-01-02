@@ -29,6 +29,9 @@ import core.time : MonoTime;
 import bluelava.designer.pages;
 import bluelava.designer.player_link : LinkedKey, LinkedValue, PlayerLink, RunInput, scriptName, scriptResource;
 import bluelava.designer.particles;
+import bluelava.core.type_registry : TypeRegistry;
+import bluelava.designer.projects : attachmentProblem, authorableComponent, linkPrefabEntity, importSceneAsset,
+    importProjectFile, linkScreen, updateScreenLinks, createSoundOwner;
 import bluelava.designer.projects : CompositionNode, CompositionNodeKind, EntityClipboard, EntityEdit, ModFilesystemAccess,
     ModHostApis, ModScriptAccess,
     ProjectCatalog, ProjectComposition, ProjectDetails, ProjectRecord, ProjectScriptPolicy, ScriptLanguagePolicy,
@@ -603,6 +606,7 @@ UiControlDescription designerInterface(string versionText = "", const double[str
             packageDialog(),
             packageDoneDialog(),
             modelerAddDialog(),
+            entityAddDialog(), assetReferencesDialog(),
             modelImportWindow(),
             entityPreviewDialog(),
             spriteEditorDialog(),
@@ -1174,6 +1178,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private BuildRunner runner;
     private string cliExecutable;
     private ProjectCatalog projects;
+    private TypeRegistry componentTypes;
     private string log;
     private string pendingPath;
     private string pendingName;
@@ -1412,8 +1417,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private UiControlHandle artworkPreview;
     private void delegate(string) onSelection;
 
-    this(UiCapability ui, BuildRunner runner, string cliExecutable, ProjectCatalog projects)
+    this(UiCapability ui, BuildRunner runner, string cliExecutable, ProjectCatalog projects,
+        TypeRegistry componentTypes = null)
     {
+        this.componentTypes = componentTypes;
         this.ui = ui;
         this.runner = runner;
         player = new PlayerLink(cast(RunInput) runner);
@@ -2775,6 +2782,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             case tileMapDialog:
                 applyTileSettings();
                 return;
+            case attachDialog:
+                confirmAttachment();
+                return;
             case modelerAddDialogIdentifier:
                 confirmAddEntity();
                 return;
@@ -3533,9 +3543,16 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     {
         if (identifier == assetFind || identifier == assetMove || identifier == assetDelete)
         {
-            pendingAsset = previewAsset(interfaceSourceRoot(), fieldText(assetQuery).strip,
+            string file = fieldText(assetQuery).strip;
+            if (file !in resources.owners)
+            {
+                setField(assetReport, "Select an assigned resource in the Property Inspector.");
+                pendingAsset = AssetPlan.init;
+                return true;
+            }
+            pendingAsset = previewAsset(interfaceSourceRoot(), file,
                 identifier == assetMove ? fieldText(assetDestination).strip : "", identifier == assetDelete);
-            setField(assetReport, pendingAsset.report);
+            setField(assetReport, pendingAsset.report ~ "\nOwners  " ~ resources.affected(file));
             return true;
         }
         if (identifier == assetApply || identifier == assetUndo || identifier == assetRedo)
@@ -3600,7 +3617,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             else
             {
                 foreach (identifier; [moduleProjectsIdentifier, moduleDesignerIdentifier,
-                    moduleModelerIdentifier, moduleScriptIdentifier, moduleInputIdentifier, moduleAssetsIdentifier])
+                    moduleModelerIdentifier, moduleScriptIdentifier, moduleInputIdentifier])
                 {
                     cast(void) ui.addToSelectionGroup(moduleGroup, ui.findControl(identifier));
                 }
@@ -3615,9 +3632,37 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     private bool showModule(string identifier)
     {
-        if (identifier == moduleAssetsIdentifier)
+        if (identifier == resourceNext)
         {
-            showPage(assetsPageIdentifier);
+            findResourceOwner();
+            return true;
+        }
+        if (identifier == resourceInspect || identifier == resourceScreen)
+        {
+            ulong chosen = layoutChoice(resourceList);
+            if (!chosen || chosen > assigned.length) return true;
+            string path = assigned[chosen - 1].path;
+            if (identifier == resourceScreen)
+            {
+                if (!path.startsWith("ui/"))
+                {
+                    foreach (item; assigned)
+                        if (item.path.startsWith("ui/") && assigned[chosen-1].property.startsWith(item.path))
+                            path = item.path;
+                }
+                if (!path.startsWith("ui/"))
+                {
+                    showStatus("Select a screen or one of its resources.");
+                    return true;
+                }
+                cast(void) showModule(moduleDesignerIdentifier);
+                foreach (i, file; uiFiles)
+                    if (file == path || file == path[3 .. $]) { openInterfaceFile(i); break; }
+                return true;
+            }
+            setField(assetQuery, path);
+            setField(assetDestination, "");
+            openDialog(assetsPageIdentifier);
             if (assetPast.length && assetPast[$-1].root != interfaceSourceRoot() ||
                 assetFuture.length && assetFuture[$-1].root != interfaceSourceRoot())
             {
@@ -3691,7 +3736,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             updateViewportVisibility();
         }
         foreach (identifier; [projectsPageIdentifier, designerPageIdentifier, modelerPageIdentifier,
-            flowPageIdentifier, scriptPageIdentifier, inputPageIdentifier, settingsPageIdentifier, assetsPageIdentifier])
+            flowPageIdentifier, scriptPageIdentifier, inputPageIdentifier, settingsPageIdentifier])
         {
             cast(void) ui.setVisible(ui.findControl(identifier), identifier == page);
         }
@@ -4221,7 +4266,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if (timelineOpen)
             resetTimeline(true);
         string projectPath = projects.openProjectPath();
-        composition = projectPath.length == 0 ? ProjectComposition.init : readProjectComposition(projectPath);
+        composition = projectPath.length == 0 ? ProjectComposition.init : readProjectComposition(projectPath, true);
+        resources = EntityResources.scan(composition.sourceRoot);
         HierarchyRow[] before = hierarchyRows;
         updateHierarchy();
         string status = "Open a project to model its domains.";
@@ -4669,8 +4715,83 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         showInspector();
     }
 
+    private EntityResources resources;
+    private ResourceEdit importing;
+
+    private ResourceEdit beginResourceEdit()
+    {
+        importing = new ResourceEdit(interfaceSourceRoot());
+        return importing;
+    }
+
+    private void endImport(ResourceEdit edit)
+    {
+        edit.rollback();
+        if (importing is edit) importing = null;
+    }
+
+    private void recordResources(EditHistory edits, string label, const FileState[] before,
+        ref EntityResources prior)
+    {
+        auto edit = importing is null ? new ResourceEdit(interfaceSourceRoot()) : importing;
+        string root = interfaceSourceRoot();
+        edits.canRestore = (const FileState[] states, out string error) =>
+            ResourceEdit.safeRestore(root, states, error);
+        auto states = edit.finish(prior, before);
+        foreach (state; states[before.length .. $]) edits.protectAssetPath(state.path);
+        cast(void) edits.record(label, states);
+    }
+
+    private ResourceUse[] assigned;
+
+    private void findResourceOwner()
+    {
+        string query = fieldText(resourceSearch).strip.toLower;
+        auto current = compositionEntity(composition, selectedNode);
+        auto count = composition.nodes.length;
+        foreach (offset; 1 .. count + 1)
+        {
+            size_t i = (current == size_t.max ? offset - 1 : current + offset) % count;
+            auto node = composition.nodes[i];
+            if (node.kind != CompositionNodeKind.entity) continue;
+            foreach (item; resources.uses.get(EntityResources.key(node.prefabPath, node.localId), null))
+                if (!query.length || item.label.toLower.canFind(query))
+                {
+                    selectNode(i, true);
+                    showStatus(item.label);
+                    return;
+                }
+        }
+        showStatus("No entity has a matching resource.");
+    }
+
+    private void showAssigned()
+    {
+        auto i = compositionEntity(composition, selectedNode);
+        assigned = null;
+        if (i != size_t.max)
+        {
+            auto node = composition.nodes[i];
+            assigned = resources.uses.get(EntityResources.key(node.prefabPath, node.localId), null);
+        }
+        UiDropdownItem[] items;
+        bool screen;
+        foreach (index, item; assigned)
+        {
+            screen |= item.kind == "Screen";
+            items ~= UiDropdownItem(index+1, 0, index+1, item.label);
+        }
+        auto list = ui.findControl(resourceList);
+        cast(void) ui.setDropdownItems(list, items);
+        if (items.length) cast(void) ui.selectDropdownItem(list, 1);
+        cast(void) ui.setVisible(list, items.length != 0);
+        cast(void) ui.setVisible(ui.findControl(resourceInspect), items.length != 0);
+        cast(void) ui.setVisible(ui.findControl(resourceScreen), screen);
+    }
+
     private void showInspector()
     {
+        showAssigned();
         applyingFields = true;
         scope (exit) applyingFields = false;
         string selection = "Select a domain, prefab, entity, or component to inspect it.";
@@ -5820,10 +5941,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         enforce(mount != size_t.max && composition.nodes[mount].prefabPath == spriteMount.prefabPath &&
             composition.nodes[mount].localId == spriteMount.localId, "The selected entity changed.");
         string error;
+        auto transaction = beginResourceEdit();
+        scope (exit) endImport(transaction);
         foreach (i, file; spriteFiles)
         {
             checkSpriteImage(sprites, file);
-            auto resource = importProjectFile(composition, file, "asset", "sprites", error);
+            auto resource = importProjectFile(composition, file, "asset", "sprites", error, &transaction.watch);
             if (!resource.length)
                 throw new Exception(error);
             sprites.images[i] = resource["@asset:".length .. $];
@@ -5911,7 +6034,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
         string error;
         string[] changed;
-        string scene = importEntityArtwork(composition, path, &drawSvg, changed, error);
+        auto transaction = beginResourceEdit();
+        scope (exit) endImport(transaction);
+        string scene = importEntityArtwork(composition, path, &drawSvg, changed, error, &transaction.watch);
         if (scene.length == 0)
         {
             showStatus(error);
@@ -5997,18 +6122,23 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         propertyNotice = null;
         cast(void) ui.setVisible(ui.findControl(modelerDetailsIdentifier), true);
         showPropertyList(false);
-        bool audioSource = selectedAudioSource();
-        cast(void) ui.setVisible(ui.findControl(modelerAudioSourceIdentifier), composition.nodes.length != 0);
-        setField(modelerAudioSourceIdentifier, audioSource ? "Remove audio source" : "Add audio source");
-        showPhysicsButtons();
         size_t entity = compositionEntity(composition, selectedNode);
+        bool canAttach = entity != size_t.max && composition.nodes[entity].prefabPath.length != 0;
+        cast(void) ui.setVisible(ui.findControl(entityAdd), canAttach);
+        bool removable = canAttach && composition.nodes[selectedNode].kind == CompositionNodeKind.component;
+        cast(void) ui.setVisible(ui.findControl(entityRemove), removable);
+        if (removable)
+        {
+            size_t collider;
+            bool pair = composition.nodes[selectedNode].name == physicsBodyComponentType &&
+                entityComponent(composition, entity, physicsColliderComponentType, collider);
+            setField(entityRemove, pair ? "Remove body and collider" : "Remove component");
+        }
         size_t instance;
-        cast(void) ui.setVisible(ui.findControl(editEffects), entity != size_t.max &&
-            entityComponent(composition, entity, sceneInstanceComponentType, instance));
-        string resource = lightResource(entity);
-        cast(void) ui.setVisible(ui.findControl(editLight), entity != size_t.max &&
-            (entityComponent(composition, entity, lightType, instance) ||
-            resource.endsWith("/point-light.x3d") || resource.endsWith("/directional-light.x3d")));
+        cast(void) ui.setVisible(ui.findControl(editEffects), canAttach &&
+            entityComponent(composition, entity, effectsType, instance));
+        cast(void) ui.setVisible(ui.findControl(editLight), canAttach &&
+            entityComponent(composition, entity, lightType, instance));
         cast(void) ui.setVisible(ui.findControl(modelerSceneViewIdentifier), entity != size_t.max &&
             entityComponent(composition, entity, sceneInstanceComponentType, instance));
         setField(modelerSceneViewIdentifier, entity != size_t.max && sceneShown(composition, entity) ?
@@ -6260,16 +6390,401 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         reloadComposition(node.prefabPath, node.localId, CompositionNodeKind.entity);
     }
 
-    private bool selectedAudioSource()
+    private enum Attachment { component, sound, body, collider, file, link, create, screen }
+    private struct AttachmentChoice
     {
-        return selectedNode < composition.nodes.length &&
-            composition.nodes[selectedNode].kind == CompositionNodeKind.component &&
-            composition.nodes[selectedNode].name == audioSourceComponentType;
+        string label;
+        Attachment kind;
+        string value;
+        JSONValue component;
+    }
+    private AttachmentChoice[] choices;
+    private AttachmentChoice[] matches;
+    private size_t attachment = size_t.max;
+    private enum ulong firstAttachment = 1_500_000;
+
+    private void beginAttachment()
+    {
+        auto entity = compositionEntity(composition, selectedNode);
+        if (entity == size_t.max || !composition.nodes[entity].prefabPath.length)
+            return;
+        auto owner = composition.nodes[entity];
+        choices = [
+            AttachmentChoice("Load file…   Model, image, sound or script", Attachment.file),
+            AttachmentChoice("Create and link a new entity", Attachment.create),
+            AttachmentChoice("Audio source", Attachment.sound, audioSourceComponentType),
+            AttachmentChoice("Static body + collider", Attachment.body, "static"),
+            AttachmentChoice("Dynamic body + collider", Attachment.body, "dynamic"),
+            AttachmentChoice("Collider", Attachment.collider, physicsColliderComponentType),
+            AttachmentChoice("Fog and post-processing", Attachment.component, effectsType),
+            AttachmentChoice("Light settings", Attachment.component, lightType),
+        ];
+        if (componentTypes !is null)
+            foreach (descriptor; componentTypes.enumerate())
+            {
+                string type = descriptor.identifier;
+                if ([audioSourceComponentType, physicsBodyComponentType, physicsColliderComponentType,
+                    lightType, effectsType].canFind(type))
+                    continue;
+                JSONValue component;
+                if (!authorableComponent(descriptor, component))
+                    continue;
+                string title = descriptor.displayName;
+                if (!title.length || title == type)
+                    title = type.startsWith("bluelava.") ? type["bluelava.".length .. $] : type;
+                choices ~= AttachmentChoice(title, Attachment.component, type, component);
+            }
+        foreach (node; composition.nodes)
+            if (node.kind == CompositionNodeKind.entity && node.parent == owner.parent &&
+                node.localId != owner.localId && node.localId.length)
+                choices ~= AttachmentChoice("Link " ~ node.name ~ " (" ~ node.localId ~ ")", Attachment.link,
+                    node.localId);
+        foreach (id, file; resources.paths)
+            if (id.startsWith("@ui:") && !id.endsWith(".json"))
+                choices ~= AttachmentChoice("Link screen " ~ file, Attachment.screen, "content://" ~ id);
+        setField(attachSearch, "");
+        setField(attachName, "");
+        setField(attachRelation, "");
+        filterAttachments("");
+        openDialog(attachDialog);
     }
 
-    /// Adds an audio source to the selected entity, or to a new entity when a domain or prefab is
-    /// selected. An entity has one component of each type, so its own audio source is selected
-    /// instead when it has one.
+    private void filterAttachments(string search)
+    {
+        auto list = ui.findControl(attachList);
+        foreach (i; 0 .. matches.length)
+            cast(void) ui.removeCollectionItem(list, firstAttachment + i);
+        matches = null;
+        search = search.strip.toLower;
+        foreach (choice; choices)
+        {
+            string keywords = choice.label ~ " " ~ choice.value;
+            if (choice.kind == Attachment.body) keywords ~= " " ~ physicsBodyComponentType ~ " rigid body";
+            if (search.length && !keywords.toLower.canFind(search))
+                continue;
+            UiCollectionItem row;
+            row.id = firstAttachment + matches.length;
+            row.text = choice.label;
+            matches ~= choice;
+            cast(void) ui.insertCollectionItem(list, row);
+        }
+        selectAttachment(firstAttachment);
+        if (matches.length)
+            cast(void) ui.selectCollectionItem(list, firstAttachment, true);
+    }
+
+    private void selectAttachment(ulong id)
+    {
+        attachment = id >= firstAttachment ? cast(size_t)(id - firstAttachment) : size_t.max;
+        bool valid = attachment < matches.length;
+        bool create = valid && matches[attachment].kind == Attachment.create;
+        bool link = valid && matches[attachment].kind == Attachment.link;
+        cast(void) ui.setVisible(ui.findControl(attachRelation), create || link);
+        cast(void) ui.setVisible(ui.findControl(attachName), create);
+        setField(attachError, valid ? "" : "No matching choices.");
+    }
+
+    private void confirmAttachment()
+    {
+        if (attachment >= matches.length)
+            return;
+        auto choice = matches[attachment];
+        auto entity = compositionEntity(composition, selectedNode);
+        if (entity == size_t.max)
+            return;
+        auto owner = composition.nodes[entity];
+        string error;
+        if (choice.kind == Attachment.file)
+        {
+            closeDialog(attachDialog);
+            openSelector("Load file for " ~ owner.name, UiFileSelectorMode.file, composition.sourceRoot,
+                modelerAssetExtensions ~ artworkExtensions ~ soundExtensions ~ [".js", ".lua", ".py", ".wasm"],
+                (string path) {
+                    if (entity != compositionEntity(composition, selectedNode) ||
+                        composition.nodes[entity].prefabPath != owner.prefabPath ||
+                        composition.nodes[entity].localId != owner.localId)
+                        return;
+                    if (path.length) attachFile(entity, path);
+                });
+            return;
+        }
+        if (choice.kind == Attachment.create || choice.kind == Attachment.link)
+        {
+            auto before = modelerSnapshot();
+            string relation = fieldText(attachRelation).strip;
+            string name = choice.kind == Attachment.create ? fieldText(attachName).strip : null;
+            if (!linkPrefabEntity(owner.prefabPath, owner.localId, relation, choice.value, name, error))
+            {
+                failDialog(attachError, error);
+                return;
+            }
+            closeDialog(attachDialog);
+            recordModeler("Link " ~ relation, before);
+            reloadComposition(owner.prefabPath, owner.localId, CompositionNodeKind.entity);
+            showStatus("Linked " ~ owner.name ~ " to " ~ (name.length ? name : choice.value) ~ " as " ~ relation ~ ".");
+            return;
+        }
+        if (choice.kind == Attachment.screen)
+        {
+            auto before = modelerSnapshot();
+            if (!linkScreen(composition.sourceRoot, choice.value, owner.prefabPath, owner.localId, error))
+            {
+                failDialog(attachError, error);
+                return;
+            }
+            closeDialog(attachDialog);
+            recordModeler("Link screen", before);
+            reloadComposition(owner.prefabPath, owner.localId, CompositionNodeKind.entity);
+            return;
+        }
+        if (choice.kind == Attachment.sound)
+        {
+            closeDialog(attachDialog);
+            addAudioSource();
+            return;
+        }
+        string type = choice.kind == Attachment.body ? physicsBodyComponentType : choice.value;
+        error = attachmentProblem(composition, entity, type, false);
+        if (error.length)
+        {
+            failDialog(attachError, error);
+            return;
+        }
+        if (type == effectsType || type == lightType)
+        {
+            closeDialog(attachDialog);
+            editAppearance(type);
+            return;
+        }
+        if (type == sceneViewComponentType)
+        {
+            closeDialog(attachDialog);
+            toggleSceneView();
+            return;
+        }
+        auto before = modelerSnapshot();
+        size_t index;
+        bool ok;
+        if (choice.kind == Attachment.body)
+        {
+            auto motion = choice.value == "static" ? PhysicsMotion.staticBody : PhysicsMotion.dynamicBody;
+            ok = attachPhysics(owner, motion, true, error);
+            index = componentCount(entity);
+        }
+        else
+        {
+            JSONValue component = choice.component;
+            if (choice.kind == Attachment.collider)
+                component = newCollider(compatibleCollider(composition, entity));
+            ok = enableAttachment(type, error) &&
+                appendComponent(owner.prefabPath, owner.localId, component, index, error);
+        }
+        if (!ok)
+        {
+            restoreAttachment(before);
+            failDialog(attachError, error);
+            return;
+        }
+        closeDialog(attachDialog);
+        recordModeler("Add " ~ choice.label, before);
+        reloadComposition(owner.prefabPath, owner.localId, CompositionNodeKind.component, index);
+        showStatus(choice.kind == Attachment.body ? addedPhysicsStatus(owner.name,
+            choice.value == "static" ? PhysicsMotion.staticBody : PhysicsMotion.dynamicBody) :
+            "Added " ~ choice.label ~ " to " ~ owner.name ~ ".");
+    }
+
+    private size_t componentCount(size_t entity)
+    {
+        size_t count;
+        foreach (node; composition.nodes)
+            if (node.kind == CompositionNodeKind.component && node.parent == entity)
+                ++count;
+        return count;
+    }
+
+    private bool enableAttachment(string type, out string error)
+    {
+        if (type.startsWith("bluelava.audio."))
+            return enableManifestAudio(composition.manifestPath, error);
+        if (type.startsWith("bluelava.physics."))
+            return enableManifestPhysics(composition.manifestPath, error);
+        if (type.startsWith("bluelava.scene."))
+            return ensureManifestCapability(composition.manifestPath, "bluelava.scene.presentation", error);
+        return true;
+    }
+
+    private void restoreAttachment(FileState[] before)
+    {
+        string error;
+        foreach (state; before)
+            if (!state.restore(error))
+                showStatus(error);
+    }
+
+    private void removeAttachment()
+    {
+        if (selectedNode >= composition.nodes.length)
+            return;
+        auto component = composition.nodes[selectedNode];
+        if (component.kind != CompositionNodeKind.component || !component.prefabPath.length)
+            return;
+        auto entity = component.parent;
+        auto problem = attachmentProblem(composition, entity, component.name, true);
+        if (problem.length)
+        {
+            showStatus(problem);
+            return;
+        }
+        auto before = modelerSnapshot();
+        string error;
+        auto path = component.prefabPath;
+        auto id = component.localId;
+        size_t collider;
+        bool body = component.name == physicsBodyComponentType;
+        size_t first = component.componentIndex, second = size_t.max;
+        if (body && entityComponent(composition, entity, physicsColliderComponentType, collider))
+        {
+            second = composition.nodes[collider].componentIndex;
+            if (second > first)
+            {
+                first = second;
+                second = component.componentIndex;
+            }
+        }
+        if (!removeComponent(path, id, first, error) ||
+            (second != size_t.max && !removeComponent(path, id, second, error)) ||
+            (body && !writeTransformAuthority(path, id, gameplayTransformAuthority, error)))
+        {
+            restoreAttachment(before);
+            showStatus(error);
+            return;
+        }
+        recordModeler("Remove " ~ component.name, before);
+        reloadComposition(path, id, CompositionNodeKind.entity);
+        showStatus("Removed " ~ component.name ~ ".");
+    }
+
+    private static string attachmentResource(CompositionNode node, string key)
+    {
+        if (node.properties.type == JSONType.object)
+            if (auto value = key in node.properties)
+                if (value.type == JSONType.string) return value.str;
+        return null;
+    }
+
+    private void attachFile(size_t entity, string path)
+    {
+        auto owner = composition.nodes[entity];
+        string ext = extension(path).toLower;
+        bool audio = soundExtensions.canFind(ext);
+        bool image = artworkExtensions.canFind(ext);
+        bool model = modelerAssetExtensions.canFind(ext);
+        auto before = modelerSnapshot();
+        string error;
+        auto transaction = beginResourceEdit();
+        scope (exit) endImport(transaction);
+        if (!audio && !image && !model)
+        {
+            ScriptSyntax language;
+            if (!languageForPath(path, language) || !language.embedAdapter.length)
+            {
+                showStatus("Choose a supported model, image, sound or gameplay script.");
+                return;
+            }
+            string resource = importProjectFile(composition, path, "script", "imports", error, &transaction.watch);
+            if (!resource.length)
+            {
+                showStatus(error);
+                return;
+            }
+            string relative = resource["@script:".length .. $];
+            string descriptor = buildPath(composition.sourceRoot, "script", stripExtension(baseName(relative)) ~ ".json");
+            before ~= captureFiles([descriptor]);
+            string[string] callbacks;
+            try
+            {
+                if (language.id != "webassembly")
+                    callbacks = detectScriptEntryPoints(language, readText(path));
+            }
+            catch (Exception ex)
+            {
+                showStatus(ex.msg);
+                return;
+            }
+            auto target = ScriptAttachmentTarget(ScriptAttachmentKind.entity, owner.name, owner.domainIdentifier,
+                owner.prefabPath, owner.prefabIdentifier, owner.localId);
+            string script;
+            if (!attachGameplayScript(projects.openProjectPath(), relative, target, callbacks, script, error))
+            {
+                restoreAttachment(before);
+                showStatus(error);
+                return;
+            }
+            recordModeler("Attach " ~ baseName(path), before);
+            reloadComposition(owner.prefabPath, owner.localId, CompositionNodeKind.entity);
+            showStatus("Attached " ~ script ~ " to " ~ owner.name ~ ".");
+            return;
+        }
+        if (image && artworkMount() != size_t.max)
+        {
+            setArtwork(path);
+            return;
+        }
+        string type = audio ? audioSourceComponentType : sceneMountComponentType;
+        size_t existing;
+        bool fill = entityComponent(composition, entity, type, existing) &&
+            !attachmentResource(composition.nodes[existing], audio ? "resource" : "scene").length;
+        auto problem = fill ? null : attachmentProblem(composition, entity, type, false);
+        if (problem.length)
+        {
+            showStatus(problem);
+            return;
+        }
+        string resource;
+        string[] changed;
+        if (image)
+        {
+            bool draw(string source, string destination, uint width, uint height, out string reason)
+            {
+                if (viewport !is null)
+                    return viewport.drawSvg(source, destination, width, height, reason);
+                reason = "SVG artwork needs the live viewport.";
+                return false;
+            }
+            resource = importEntityArtwork(composition, path, &draw, changed, error, &transaction.watch);
+        }
+        else
+        {
+            resource = audio ? importProjectFile(composition, path, "audio", "imports", error, &transaction.watch)
+                : importSceneAsset(composition, path, error, &transaction.watch);
+            if (resource.length) resource = "content://" ~ resource;
+        }
+        if (!resource.length)
+        {
+            showStatus(error);
+            return;
+        }
+        auto component = audio ? newAudioSource([0, 0, 0]) : newComponent(type, "scene", resource);
+        if (audio)
+            component["properties"]["resource"] = resource;
+        size_t index = fill ? composition.nodes[existing].componentIndex : size_t.max;
+        string host = audio || owner.sceneHost.length ? null : sceneHost(owner.parent);
+        if (!enableAttachment(type, error) ||
+            !(fill ? writeComponentProperty(owner.prefabPath, owner.localId, index, audio ? "resource" : "scene",
+                JSONValue(resource), error) : appendComponent(owner.prefabPath, owner.localId, component, index, error)) ||
+            (host.length && !placeEntitiesInScene(owner.prefabPath, host, error, [owner.localId])))
+        {
+            restoreAttachment(before);
+            showStatus(error);
+            return;
+        }
+        if (viewport !is null)
+            viewport.refreshResources(changed ~ resource);
+        recordModeler("Attach " ~ baseName(path), before);
+        reloadComposition(owner.prefabPath, owner.localId, CompositionNodeKind.component, index);
+        showStatus("Attached " ~ baseName(path) ~ " to " ~ owner.name ~ ".");
+    }
+
     private string lightResource(size_t entity)
     {
         size_t mount;
@@ -6314,14 +6829,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     {
         size_t entity = compositionEntity(composition, selectedNode);
         string error;
-        if (entity == size_t.max || composition.nodes[entity].prefabPath.length == 0)
-        {
-            if (!addEntity("Sound", null, [0, 0, 0], error, false, true))
-            {
-                showStatus(error);
-            }
-            return;
-        }
+        if (entity == size_t.max || composition.nodes[entity].prefabPath.length == 0) return;
         CompositionNode node = composition.nodes[entity];
         foreach (index, component; composition.nodes)
         {
@@ -6351,174 +6859,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     {
         return "Added an audio source to " ~ entity ~ ". " ~
             (projectAudioResources(composition.sourceRoot).length != 0 ? "Choose its sound below." :
-                "The project has no sounds yet. Import one with Sounds in the UI Designer.");
-    }
-
-    private void removeAudioSource()
-    {
-        CompositionNode node = composition.nodes[selectedNode];
-        FileState[] before = modelerSnapshot();
-        string error;
-        if (!removeComponent(node.prefabPath, node.localId, node.componentIndex, error))
-        {
-            showStatus(error);
-            return;
-        }
-        string entity = composition.nodes[node.parent].name;
-        recordModeler("Remove audio source from " ~ entity, before);
-        showStatus("Removed the audio source from " ~ entity ~ ".");
-        reloadComposition(node.prefabPath, node.localId, CompositionNodeKind.entity);
-    }
-
-    private void showPhysicsButtons()
-    {
-        size_t entity = compositionEntity(composition, selectedNode);
-        bool shown = composition.nodes.length != 0;
-        cast(void) ui.setVisible(ui.findControl(modelerStaticBodyIdentifier), shown);
-        cast(void) ui.setVisible(ui.findControl(modelerDynamicBodyIdentifier), shown);
-        cast(void) ui.setVisible(ui.findControl(modelerColliderIdentifier), shown);
-        if (!shown)
-        {
-            return;
-        }
-        size_t body, collider;
-        bool hasBody = entity != size_t.max && entityComponent(composition, entity, physicsBodyComponentType, body);
-        bool hasCollider = entity != size_t.max &&
-            entityComponent(composition, entity, physicsColliderComponentType, collider);
-        long motion = -1;
-        if (hasBody)
-        {
-            auto properties = composition.nodes[body].properties;
-            if (properties.type == JSONType.object)
-            {
-                auto value = "motion" in properties.object;
-                if (value !is null && (value.type == JSONType.integer || value.type == JSONType.uinteger))
-                {
-                    motion = value.type == JSONType.integer ? value.integer : cast(long) value.uinteger;
-                }
-            }
-        }
-        setField(modelerStaticBodyIdentifier, hasBody && motion == 0 ? "Remove static body" :
-            hasBody ? "Make static" : "Add static body");
-        setField(modelerDynamicBodyIdentifier, hasBody && motion == 1 ? "Remove dynamic body" :
-            hasBody ? "Make dynamic" : "Add dynamic body");
-        setField(modelerColliderIdentifier, hasCollider ? "Remove collider" : "Add collider");
-    }
-
-    private bool selectedEntityPhysics(out size_t entity, out string error)
-    {
-        entity = compositionEntity(composition, selectedNode);
-        if (entity == size_t.max || composition.nodes[entity].prefabPath.length == 0)
-        {
-            error = "Select an entity to attach physics.";
-            return false;
-        }
-        return true;
-    }
-
-    private void togglePhysicsBody(PhysicsMotion motion)
-    {
-        size_t entity;
-        string error;
-        if (!selectedEntityPhysics(entity, error))
-        {
-            if (!addPhysicsEntity(motion == PhysicsMotion.staticBody ? "Static Body" : "Dynamic Body",
-                motion, [0, 0, 0], false, error))
-            {
-                showStatus(error);
-            }
-            return;
-        }
-        CompositionNode node = composition.nodes[entity];
-        size_t body;
-        bool hasBody = entityComponent(composition, entity, physicsBodyComponentType, body);
-        FileState[] before = modelerSnapshot();
-        if (hasBody)
-        {
-            long current = 1;
-            auto properties = composition.nodes[body].properties;
-            if (properties.type == JSONType.object)
-            {
-                auto value = "motion" in properties.object;
-                if (value !is null && value.type == JSONType.integer)
-                {
-                    current = value.integer;
-                }
-            }
-            if (current == cast(long) motion)
-            {
-                if (!removeComponent(node.prefabPath, node.localId, composition.nodes[body].componentIndex, error) ||
-                    !writeTransformAuthority(node.prefabPath, node.localId, gameplayTransformAuthority, error))
-                {
-                    showStatus(error);
-                    return;
-                }
-                recordModeler("Remove physics body from " ~ node.name, before);
-                showStatus("Removed the physics body from " ~ node.name ~ ".");
-                reloadComposition(node.prefabPath, node.localId, CompositionNodeKind.entity);
-                return;
-            }
-            if (!writeComponentProperty(node.prefabPath, node.localId, composition.nodes[body].componentIndex,
-                    "motion", JSONValue(cast(long) motion), error) ||
-                !applyBodyAuthority(node, motion, error))
-            {
-                showStatus(error);
-                return;
-            }
-            recordModeler((motion == PhysicsMotion.dynamicBody ? "Make " : "Make ") ~ node.name ~
-                (motion == PhysicsMotion.dynamicBody ? " dynamic" : " static"), before);
-            showStatus(node.name ~ (motion == PhysicsMotion.dynamicBody ?
-                " is dynamic. Transform authority is physics." :
-                " is static. Transform authority is gameplay."));
-            reloadComposition(node.prefabPath, node.localId, CompositionNodeKind.entity);
-            return;
-        }
-        if (!attachPhysics(node, motion, true, error))
-        {
-            showStatus(error);
-            return;
-        }
-        recordModeler("Add " ~ (motion == PhysicsMotion.dynamicBody ? "dynamic" : "static") ~
-            " body to " ~ node.name, before);
-        showStatus(addedPhysicsStatus(node.name, motion));
-        reloadComposition(node.prefabPath, node.localId, CompositionNodeKind.entity);
-    }
-
-    private void togglePhysicsCollider()
-    {
-        size_t entity;
-        string error;
-        if (!selectedEntityPhysics(entity, error))
-        {
-            showStatus(error);
-            return;
-        }
-        CompositionNode node = composition.nodes[entity];
-        size_t collider;
-        FileState[] before = modelerSnapshot();
-        if (entityComponent(composition, entity, physicsColliderComponentType, collider))
-        {
-            if (!removeComponent(node.prefabPath, node.localId, composition.nodes[collider].componentIndex, error))
-            {
-                showStatus(error);
-                return;
-            }
-            recordModeler("Remove collider from " ~ node.name, before);
-            showStatus("Removed the collider from " ~ node.name ~ ".");
-            reloadComposition(node.prefabPath, node.localId, CompositionNodeKind.entity);
-            return;
-        }
-        size_t index;
-        if (!enableManifestPhysics(composition.manifestPath, error) ||
-            !appendComponent(node.prefabPath, node.localId, newCollider(compatibleCollider(composition, entity)),
-                index, error))
-        {
-            showStatus(error);
-            return;
-        }
-        recordModeler("Add collider to " ~ node.name, before);
-        showStatus("Added a compatible collider to " ~ node.name ~ ".");
-        reloadComposition(node.prefabPath, node.localId, CompositionNodeKind.component, index);
+                "Choose + Add, then Load file to attach a sound.");
     }
 
     private bool applyBodyAuthority(const CompositionNode node, PhysicsMotion motion, out string error)
@@ -6889,6 +7230,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             preview.object[key] = value;
             problem = appearanceProblem(node.name, preview);
         }
+        bool motion = node.name == physicsBodyComponentType && key == "motion";
+        if (!problem.length && motion && (value.type != JSONType.integer || value.integer < 0 ||
+            value.integer > cast(long) PhysicsMotion.kinematicBody))
+            problem = "Choose motion 0 (static), 1 (dynamic) or 2 (kinematic).";
         if (problem.length == 0 && audioSource)
         {
             string reason = audioSourceProblem(key, value);
@@ -6929,8 +7274,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         FileState[] before = modelerSnapshot();
         string error;
         if ((audioSource && !enableManifestAudio(composition.manifestPath, error)) ||
-            !writeComponentProperty(node.prefabPath, node.localId, node.componentIndex, key, value, error))
+            !writeComponentProperty(node.prefabPath, node.localId, node.componentIndex, key, value, error) ||
+            (motion && !applyBodyAuthority(composition.nodes[node.parent], cast(PhysicsMotion) value.integer, error)))
         {
+            if (motion) restoreAttachment(before);
             showStatus(error);
             showInspector();
             return;
@@ -8194,7 +8541,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     {
         if (composition.manifestPath.length != 0)
         {
-            cast(void) history(modelerHistoryKey()).record(label, before);
+            recordResources(history(modelerHistoryKey()), label, before, resources);
         }
     }
 
@@ -8330,8 +8677,6 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private bool step(bool backward)
     {
         if (shownPage == scriptPageIdentifier) return stepScript(backward);
-        if (shownPage == assetsPageIdentifier)
-            return changeAsset(backward ? assetUndo : assetRedo);
         // A field being typed in keeps Ctrl+Z for itself, and the Modeler's fields write when they
         // lose focus; the UI Designer's are written here, so the undo starts from what is shown.
         if (shownPage == designerPageIdentifier)
@@ -8853,8 +9198,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             return;
         }
+        auto transaction = beginResourceEdit();
+        scope (exit) endImport(transaction);
         try
         {
+            if (addingModel) foreach (file; model.outputPaths) transaction.watch(file);
             model.apply();
         }
         catch (Exception ex)
@@ -9523,6 +9871,19 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
 
     private bool handleModelerEvent(const UiEvent event)
     {
+        if (event.controlIdentifier == attachSearch && event.kind == UiEventKind.textChanged)
+        {
+            filterAttachments(fieldText(attachSearch));
+            return true;
+        }
+        if (event.controlIdentifier == attachList &&
+            (event.kind == UiEventKind.collectionSelectionChanged || event.kind == UiEventKind.collectionActivated))
+        {
+            selectAttachment(event.itemId);
+            if (event.kind == UiEventKind.collectionActivated)
+                confirmAttachment();
+            return true;
+        }
         if (event.controlIdentifier.startsWith(navPrefix))
         {
             try
@@ -9737,25 +10098,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 return true;
             case editEffects: editAppearance(effectsType); return true;
             case editLight: editAppearance(lightType); return true;
-            case modelerAudioSourceIdentifier:
-                if (selectedAudioSource())
-                {
-                    removeAudioSource();
-                }
-                else
-                {
-                    addAudioSource();
-                }
-                return true;
-            case modelerStaticBodyIdentifier:
-                togglePhysicsBody(PhysicsMotion.staticBody);
-                return true;
-            case modelerDynamicBodyIdentifier:
-                togglePhysicsBody(PhysicsMotion.dynamicBody);
-                return true;
-            case modelerColliderIdentifier:
-                togglePhysicsCollider();
-                return true;
+            case entityAdd: beginAttachment(); return true;
+            case entityRemove: removeAttachment(); return true;
             case modelerAddButtonIdentifier: beginAddEntity(); return true;
             case reimportModel:
                 try
@@ -10397,6 +10741,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             {
                 if (root != composition.sourceRoot)
                     return false;
+                auto transaction = beginResourceEdit();
+                scope (exit) endImport(transaction);
                 auto before = captureFiles([data, scenePath, manifest]);
                 foreach (state; before)
                     if (!state.exists && exists(state.path))
@@ -10426,7 +10772,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                     }
                     if (importAtlas)
                     {
-                        string pointer = importProjectFile(composition, file, "asset", "atlases", error);
+                        string pointer = importProjectFile(composition, file, "asset", "atlases", error, &transaction.watch);
                         if (!pointer.length)
                             throw new Exception(error);
                         map.atlas.image = pointer["@asset:".length .. $];
@@ -10785,6 +11131,13 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         CompositionNode node = composition.nodes[entity];
         string error;
         FileState[] before = modelerSnapshot();
+        foreach (item; resources.uses.get(EntityResources.key(node.prefabPath, node.localId), null))
+            if (item.kind == "Screen" && resources.owners[item.path].length == 1 &&
+                item.details != "Missing")
+            {
+                showStatus("Link " ~ item.path ~ " to another entity or delete the screen in UI Designer first.");
+                return;
+            }
         if (!removeEntity(node.prefabPath, node.localId, error))
         {
             showStatus(error);
@@ -10994,12 +11347,21 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     private void confirmSound()
     {
         string problem;
-        auto resource = saveProjectSound(interfaceSourceRoot(), fieldText(soundName), soundPath, whaleCall, problem);
+        auto transaction = beginResourceEdit();
+        scope (exit) endImport(transaction);
+        auto resource = saveProjectSound(interfaceSourceRoot(), fieldText(soundName), soundPath, whaleCall, problem, &transaction.watch);
         if (!resource.length)
         {
             setField(soundError, problem);
             return;
         }
+        if (!createSoundOwner(interfaceSourceRoot(), resource, problem))
+        {
+            setField(soundError, problem);
+            return;
+        }
+        auto prior = EntityResources.init;
+        transaction.finish(prior, null);
         closeDialog(soundDialog);
         showInterfaceInspector();
         setField(designerProblemIdentifier, "Saved " ~ resource["content://@audio:".length .. $] ~
@@ -11035,6 +11397,13 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             fieldText(designerNewNameIdentifier), error);
         if (created is null)
         {
+            setField(designerNewErrorIdentifier, error);
+            return;
+        }
+        if (!ensureScreenOwner(created, error))
+        {
+            string ignored;
+            created.removeFile(ignored);
             setField(designerNewErrorIdentifier, error);
             return;
         }
@@ -11135,6 +11504,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         closeDialog(designerRenameDialogIdentifier);
         refreshInterfaces();
         showInterface(0);
+        if (refsOk) refsOk = updateScreenLinks(sourceRoot, oldResource, newResource, refError) &&
+            ensureScreenOwner(uiDocument, refError);
         size_t totalUpdated = startupUpdated + navUpdated;
         enum uiFolder = "ui/";
         auto notes = FlowNotes.load(sourceRoot);
@@ -11201,11 +11572,14 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         string resource = uiDocument.resourceIdentifier();
         string[] refs = collectInterfaceReferences(resource, relative);
         string error;
+        auto prior = EntityResources.scan(interfaceSourceRoot());
         if (!uiDocument.removeFile(error))
         {
             setField(designerDeleteErrorIdentifier, error);
             return;
         }
+        if (!updateScreenLinks(interfaceSourceRoot(), resource, null, error)) refs ~= error;
+        else (new ResourceEdit(interfaceSourceRoot())).finish(prior, null);
         closeDialog(designerDeleteDialogIdentifier);
         uiDocument = null;
         uiDirty = false;
@@ -11741,7 +12115,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             enforce(parseUiDefinitionJson(draft.toJsonText(), baseName(path), definition, error, path), error);
             UiFailure failure;
             enforce(validateUiDefinition(definition, failure) == UiStatus.success, failure.describe());
-            enforce(draft.save(error), error);
+            enforce(draft.save(error) && ensureScreenOwner(draft, error), error);
             string label = publish ? "Publish shared style" : action == themeApply ? "Apply theme" : "Reset local style";
             cast(void) history("ui:" ~ path).record(label, before);
             reloadInterface();
@@ -12576,6 +12950,15 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
     }
 
+    private bool ensureScreenOwner(InterfaceDocument document, out string error)
+    {
+        auto root = interfaceSourceRoot();
+        auto index = EntityResources.scan(root);
+        string id = document.resourceIdentifier();
+        auto path = index.paths.get(id["content://".length .. $], null);
+        return path in index.owners || linkScreen(root, id, null, null, error);
+    }
+
     private void saveInterface(string label = null)
     {
         if (uiDocument is null || !uiDirty)
@@ -12583,16 +12966,24 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             return;
         }
         string error;
+        auto prior = EntityResources.scan(interfaceSourceRoot());
         FileState before = FileState.capture(uiDocument.path);
-        if (uiDocument.save(error))
+        bool saved = uiDocument.save(error);
+        if (saved && ensureScreenOwner(uiDocument, error))
         {
-            cast(void) history("ui:" ~ uiDocument.path).record(label.length != 0 ? label :
-                "Edit " ~ relativeInterfacePath(uiDocument.path), [before]);
+            recordResources(history("ui:" ~ uiDocument.path), label.length != 0 ? label :
+                "Edit " ~ relativeInterfacePath(uiDocument.path), [before], prior);
             uiDirty = false;
             showStatus("Saved " ~ relativeInterfacePath(uiDocument.path) ~ ".");
         }
         else
         {
+            if (saved)
+            {
+                string ignored;
+                before.restore(ignored);
+                reloadInterface();
+            }
             showStatus(error);
         }
     }
@@ -12935,12 +13326,14 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             return;
         }
         string error;
+        auto transaction = beginResourceEdit();
+        scope (exit) endImport(transaction);
         auto resources = buttonSkins;
         foreach (index, picked; pickedSkin)
         {
             if (picked)
             {
-                resources[index] = importScreenBackground(composition, buttonSkins[index], error);
+                resources[index] = importScreenBackground(composition, buttonSkins[index], error, &transaction.watch);
                 if (!resources[index].length)
                 {
                     setField(buttonStyleError, error);
@@ -13469,6 +13862,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 return;
             }
         }
+        auto transaction = beginResourceEdit();
+        scope (exit) endImport(transaction);
         if (fontChoice == liberationFamily)
             value.font = weightChoice == 2 ? boldFont : regularFont;
         else if (fontChoice == customFamily)
@@ -13479,7 +13874,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             if (pickedFont || weightChoice != 1)
             {
                 string problem;
-                value.font = importInterfaceFont(composition, value.font, problem);
+                value.font = importInterfaceFont(composition, value.font, problem, &transaction.watch);
                 if (value.font.length == 0)
                 {
                     setField(typographyError, problem);
@@ -13526,7 +13921,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                     return;
                 }
                 string error;
-                string resource = importScreenBackground(composition, path, error);
+                auto transaction = beginResourceEdit();
+                scope (exit) endImport(transaction);
+                string resource = importScreenBackground(composition, path, error, &transaction.watch);
                 if (resource.length == 0)
                 {
                     setField(designerProblemIdentifier, error);
@@ -13559,7 +13956,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                     return;
                 }
                 string error;
-                string resource = importScreenBackground(composition, path, error);
+                auto transaction = beginResourceEdit();
+                scope (exit) endImport(transaction);
+                string resource = importScreenBackground(composition, path, error, &transaction.watch);
                 if (resource.length == 0)
                 {
                     setField(designerProblemIdentifier, error);

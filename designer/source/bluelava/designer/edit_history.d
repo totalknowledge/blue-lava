@@ -5,7 +5,7 @@
 /// or, for room strokes, reversible line patches. Both restore formatting byte for byte.
 module bluelava.designer.edit_history;
 
-import std.file : exists, isFile, readText, remove, write;
+import std.file : exists, isFile, read, readText, remove, write;
 
 /// The text of one file at one moment, or that it did not exist.
 struct FileState
@@ -81,7 +81,7 @@ struct FileState
         {
             if (path.length != 0 && .exists(path) && isFile(path))
             {
-                state.text = readText(path);
+                state.text = cast(string) read(path);
                 state.exists = true;
             }
         }
@@ -174,6 +174,7 @@ final class EditHistory
     private EditEntry[] undoStack;
     private EditEntry[] redoStack;
     private bool[string] assetPaths;
+    bool delegate(const FileState[] states, out string error) canRestore;
 
     /// A different editor may have moved a resource since this snapshot was made.
     /// Retain the history so it is usable again after the move is undone.
@@ -193,7 +194,7 @@ final class EditHistory
             auto now = FileState.capture(state.path);
             if (now.exists != state.exists || now.text != state.text)
             {
-                error = "Asset references changed. Check the Assets page before restoring " ~ state.path;
+                error = "Asset references changed. Check the entity references before restoring " ~ state.path;
                 return false;
             }
         }
@@ -274,7 +275,8 @@ final class EditHistory
             return false;
         }
         EditEntry entry = undoStack[$ - 1];
-        if (!matchesAssets(entry.after, error) || !apply(entry.before, error))
+        if (!matchesAssets(entry.after, error) ||
+            (canRestore !is null && !canRestore(entry.before, error)) || !apply(entry.before, error))
         {
             return false;
         }
@@ -293,7 +295,8 @@ final class EditHistory
             return false;
         }
         EditEntry entry = redoStack[$ - 1];
-        if (!matchesAssets(entry.before, error) || !apply(entry.after, error))
+        if (!matchesAssets(entry.before, error) ||
+            (canRestore !is null && !canRestore(entry.after, error)) || !apply(entry.after, error))
         {
             return false;
         }
