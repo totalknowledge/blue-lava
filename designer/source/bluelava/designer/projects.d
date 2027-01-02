@@ -6223,7 +6223,8 @@ bool detachGameplayScript(string projectRoot, string scriptRelative, const Scrip
     }
 }
 
-private enum startupInstance = "bluelava.designer.startup";
+/// The startup interface that the Designer manages, among others that the manifest may have.
+enum startupInstance = "bluelava.designer.startup";
 
 /// Resolves an interface file to the same identifier the cooker registers.
 string interfaceResource(string sourceRoot, string file, out string error)

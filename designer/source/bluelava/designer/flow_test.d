@@ -113,6 +113,9 @@ unittest
     assert(line.canFind(`showPage("options")`), line);
     assert(graph.nodes[graph.find("page/chess-menu/options-page")].inferred);
     cast(void) graph.linkOf("page/chess-menu/options-page", menu, "Back");
+    const updated = updateFlow(graph, readFlow(project, null, false));
+    assert(updated.links.length == graph.links.length && updated.nodes.length == graph.nodes.length, describe(updated));
+    cast(void) updated.linkOf("cutscene/startup", "session/mainMenu", "ends");
 
     // Nothing lies on anything else, and a picture of everything holds all of it.
     const shown = arrangeFlow(graph);
@@ -286,4 +289,102 @@ unittest
         string[] problems = physicsProblems(composition);
         assert(problems.length == 0, name ~ ": " ~ problems.to!string);
     }
+}
+
+// Long scripts are followed to the end: rounds that repeat themselves, keys that do the same, rows of a table
+// that are not known, and local variables that are called like a function.
+unittest
+{
+    string root = scratchDirectory("long");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "long");
+    string actions, bindings;
+    foreach (number; 0 .. 12)
+    {
+        string name = "slot-" ~ number.to!string;
+        actions ~= (number == 0 ? "" : ",") ~ `{"identifier":"` ~ name ~ `","displayName":"` ~ name ~ `"}`;
+        bindings ~= (number == 0 ? "" : ",") ~ `{"action":"` ~ name ~ `","primary":"key.` ~ number.to!string ~ `"}`;
+    }
+    addFile(project, "manifest.json", `{"identifier":"long","title":"Long","startupInterfaces":[
+        {"interfaceIdentifier":"content://@ui:title","instanceIdentifier":"title"}],
+        "scripts":["content://@script:board"]}`);
+    addFile(project, "input/keys.json", `{"actions":[` ~ actions ~ `,{"identifier":"stop","displayName":"Stop"}],
+        "bindings":[` ~ bindings ~ `,{"action":"stop","primary":"key.escape"}]}`);
+    addFile(project, "ui/title.json", `{"identifier":"title","root":{"kind":"column","identifier":"root","children":[
+        {"kind":"button","identifier":"leave","text":"Leave"},
+        {"kind":"button","identifier":"deal","text":"Deal"}]},"actions":[
+        {"controlIdentifier":"leave","kind":"handler","target":"board","value":"leave"},
+        {"controlIdentifier":"deal","kind":"handler","target":"board","value":"deal"}]}`);
+    addFile(project, "script/board.json", `{"identifier":"board","resource":"game://@script:board.js",
+        "language":"javascript","entryPoints":{"update":"update"},"handlers":["leave","deal"]}`);
+    addFile(project, "script/board.js", q"JS
+const ways = [{ run: () => bluelava.session_pause() }, { run: () => bluelava.write_log("none") }];
+let cells = [];
+let picked = 0;
+function paint(row, column) {
+    if (cells[row * 8 + column]) bluelava.write_log("taken");
+    else if ((row + column) % 2) bluelava.write_log("dark");
+    else bluelava.write_log("light");
+}
+function draw() {
+    for (let row = 0; row < 8; row++)
+        for (let column = 0; column < 8; column++) paint(row, column);
+}
+function leave() {
+    const draw = cells.length;
+    if (draw > picked) bluelava.write_log("left");
+    bluelava.session_exit();
+}
+function deal() {
+    ways[cells.length].run();
+}
+function update() {
+    for (let slot = 0; slot < 12; slot++)
+        if (bluelava.input_action_pressed("slot-" + slot)) { picked = slot; draw(); }
+    draw();
+    if (bluelava.input_action_pressed("stop")) bluelava.session_exit();
+}
+JS");
+    const graph = readFlow(project);
+    assert(graph.problems.length == 0, describe(graph));
+    cast(void) graph.linkOf("screen/title", "session/exit", "Leave");
+    cast(void) graph.linkOf("screen/title", "session/paused", "Deal");
+}
+
+// The JSON files alone give their part at once, and what the scripts gave stays until they are read again.
+unittest
+{
+    import bluelava.designer.flow_notes : FlowNotes;
+
+    string root = scratchDirectory("update");
+    scope (exit) rmdirRecurse(root);
+    string project = smallProject(root);
+    const before = readFlow(project);
+    const same = updateFlow(before, readFlow(project, null, false));
+    assert(same.links.length == before.links.length, describe(same));
+    const tour = same.linkOf("screen/title", "session/paused", "Tour");
+    assert(tour.source == FlowLinkSource.script && tour.kind.length == 0);
+    assert(same.linkOf("screen/title", "screen/help", "Help").kind == "showScreen");
+
+    // A button that no longer calls its handler leads nowhere, and a state without a way to it is gone.
+    string title = buildPath(project, "project", "game", "ui", "title.json");
+    import std.array : replace;
+    write(title, readText(title).replace(`"value":"startTour"`, `"value":"beep"`));
+    const changed = updateFlow(before, readFlow(project, null, false));
+    assert(changed.find("session/paused") == size_t.max, describe(changed));
+
+    // The notes of the author are read back as they were written.
+    FlowNotes notes;
+    notes.places["screen/\"odd\" name"] = [12.4, -7];
+    notes.pages["title"] = ["root": true, "other": false];
+    string folder = buildPath(project, "project", "game");
+    addFile(project, ".bluelava/flow.json", notes.text());
+    auto read = FlowNotes.load(folder);
+    assert(read.places["screen/\"odd\" name"] == [12.0, -7.0]);
+    assert(read.pages == notes.pages && read.text() == notes.text());
+    assert(read.renameScreen("title", "front") && read.pages["front"]["root"] && "title" !in read.pages);
+    assert(read.renameScreen("\"odd\" name", "even") && "screen/even" in read.places && read.places.length == 1);
+    assert(!read.renameScreen("none", "other"));
+    write(FlowNotes.file(folder), "[");
+    assert(FlowNotes.load(folder).places.length == 0);
 }
