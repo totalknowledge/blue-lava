@@ -303,7 +303,6 @@ d_test(
     ],
     data = [
         ":windows_runtime_dlls",
-        "@wardrobe_sdk//:wardrobe_shared_runfiles",
         "//resources:builtin",
         "@sulfur_sdk//:sulfur_scene_runfiles",
         "@sulfur_sdk//:sulfur_format_audio_runfiles",
