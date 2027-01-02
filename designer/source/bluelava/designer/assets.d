@@ -504,7 +504,8 @@ struct EntityResources
         auto lower = property.toLower;
         auto kind = file.startsWith("ui/") ? "Screen" :
             file.startsWith("audio/") ? "Audio" : file.startsWith("script/") ? "Script" :
-            file.endsWith(".ttf") ? "TTF font" : lower.canFind("skin") ? "SVG skin" :
+            file.toLower.endsWith(".ttf") ? "TTF font" :
+            lower.endsWith(".root.skin") ? "Background" : lower.canFind("skin") ? "SVG skin" :
             lower.canFind("background") ? "Background" :
             file.startsWith("asset/sprite-clips/") ? "Sprite sheet / sequence" :
             file.startsWith("asset/tiles/", "asset/atlases/") ? "Tile atlas" :
@@ -514,6 +515,16 @@ struct EntityResources
             string info = !present ? "Missing" : file in failed ? "Failed to read" :
                 getSize(buildPath(root, file)).to!string ~ " bytes";
             if (info == "0 bytes") info = "Failed (empty file)";
+            if (present && file.startsWith("scene/"))
+            {
+                string settings = buildPath(root, ".bluelava", "imports", file[6 .. $] ~ ".json");
+                if (exists(settings) && !isSymlink(settings))
+                {
+                    string source = field(parseJSON(readText(settings)), "source");
+                    if (source.length && !isAbsolute(source) && !exists(buildNormalizedPath(root, source)))
+                        info ~= " (missing source)";
+                }
+            }
             uses[owner] ~= ResourceUse(file, property, kind, info);
         }
         if (!present) return;
@@ -645,10 +656,18 @@ class ResourceEdit
         {
             foreach (state; states.dup)
             {
-                if (state.exists || !exists(state.path)) continue;
+                if (!exists(state.path) || (state.exists && !watched.canFind!(s => s.path == state.path))) continue;
                 auto file = relativePath(state.path, root).replace("\\", "/");
                 if (!file.startsWith("asset/", "scene/", "audio/", "script/") || file !in after.owners) continue;
                 auto marker = receipt(root, file);
+                if (exists(marker) && isSymlink(marker)) throw new Exception("Cannot use a linked import receipt.");
+                if (state.exists)
+                {
+                    if (!exists(marker)) continue;
+                    import std.digest.sha : sha256Of;
+                    import std.digest : toHexString;
+                    if (readText(marker) != toHexString(sha256Of(state.text))) continue;
+                }
                 mkdirRecurse(dirName(marker));
                 states ~= FileState.capture(marker);
                 write(marker, signature(state.path));

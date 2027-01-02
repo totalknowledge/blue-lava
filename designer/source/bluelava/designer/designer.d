@@ -3683,6 +3683,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         if (identifier == moduleModelerIdentifier)
         {
+            if (shownPage != modelerPageIdentifier)
+            {
+                if (shownPage == designerPageIdentifier) commitInterfaceFields();
+                refreshComposition();
+            }
             showPage(modelerPageIdentifier);
             return true;
         }
@@ -3776,7 +3781,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         foreach (identifier; [aboutDialogIdentifier, designerNewDialogIdentifier, designerRenameDialogIdentifier,
             designerDeleteDialogIdentifier, soundDialog, motionDialog, layoutDialog, buttonStyleDialog,
-            typographyDialog, languageDialog])
+            typographyDialog, languageDialog, attachDialog, assetsPageIdentifier])
         {
             if (ui.isModalOpen(ui.findControl(identifier)))
             {
@@ -4758,6 +4763,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 if (!query.length || item.label.toLower.canFind(query))
                 {
                     selectNode(i, true);
+                    foreach (slot, use; assigned)
+                        if (use.path == item.path)
+                            cast(void) ui.selectDropdownItem(ui.findControl(resourceList), slot + 1);
                     showStatus(item.label);
                     return;
                 }
@@ -7910,6 +7918,12 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             {
                 return false;
             }
+            if (!ensureScreenOwner(document, error))
+            {
+                string ignored;
+                before.restore(ignored);
+                return false;
+            }
             recordFlow("ui:" ~ document.path, label, [before]);
             if (uiDocument !is null && uiDocument.path == document.path)
             {
@@ -9202,7 +9216,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         scope (exit) endImport(transaction);
         try
         {
-            if (addingModel) foreach (file; model.outputPaths) transaction.watch(file);
+            foreach (file; model.outputPaths) transaction.watch(file);
             model.apply();
         }
         catch (Exception ex)
@@ -9228,6 +9242,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             confirmAddEntity(model.resource());
             return;
         }
+        transaction.finish(resources, null);
         reloadComposition(null, null, CompositionNodeKind.entity);
         showStatus("Reimported " ~ model.resource() ~ "." ~
             (model.warnings.length ? " " ~ model.warnings[0] : ""));
@@ -11400,7 +11415,8 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             setField(designerNewErrorIdentifier, error);
             return;
         }
-        if (!ensureScreenOwner(created, error))
+        string ownerPath;
+        if (!ensureScreenOwner(created, error, &ownerPath))
         {
             string ignored;
             created.removeFile(ignored);
@@ -11415,7 +11431,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         showStatus("Created " ~ relativeInterfacePath(created.path) ~ ".");
         if (shownPage == flowPageIdentifier)
         {
-            recordFlow("ui:" ~ created.path, "Add screen " ~ created.identifier(), [FileState(created.path, false)]);
+            auto before = [FileState(created.path, false)];
+            if (ownerPath.length) before ~= FileState(ownerPath, false);
+            recordFlow("ui:" ~ created.path, "Add screen " ~ created.identifier(), before);
             flowPanel.screenAdded(projects.openProjectPath(), "screen/" ~ created.identifier());
         }
     }
@@ -12950,13 +12968,13 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
     }
 
-    private bool ensureScreenOwner(InterfaceDocument document, out string error)
+    private bool ensureScreenOwner(InterfaceDocument document, out string error, string* createdPath = null)
     {
         auto root = interfaceSourceRoot();
         auto index = EntityResources.scan(root);
         string id = document.resourceIdentifier();
         auto path = index.paths.get(id["content://".length .. $], null);
-        return path in index.owners || linkScreen(root, id, null, null, error);
+        return path in index.owners || linkScreen(root, id, null, null, error, createdPath);
     }
 
     private void saveInterface(string label = null)

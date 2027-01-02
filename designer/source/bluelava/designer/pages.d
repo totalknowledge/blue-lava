@@ -664,7 +664,7 @@ UiControlDescription assetReferencesDialog()
     UiControlDescription page = {
         kind: UiControlKind.modal, identifier: assetsPageIdentifier, minWidth: 780,
         modalBody: [
-            designerField(assetQuery, "Resource name, path or ID", "play.png or @asset:icons/play.png"),
+            statusField(assetQuery, ""),
             designerField(assetDestination, "Move or rename to an existing folder", "asset/icons/start.png"),
             actions, report,
         ],

@@ -3671,6 +3671,7 @@ string importProjectFile(const ProjectComposition composition, string path, stri
             error = "There is no file at " ~ path ~ ".";
             return null;
         }
+        if (category == "audio" && !validatedSound(source, error).length) return null;
         string relative = relativePath(source, categoryRoot);
         if (!isAbsolute(relative) && !relative.startsWith(".."))
         {
@@ -4298,6 +4299,40 @@ private ubyte[] soundWave(bool whale)
     return bytes;
 }
 
+private const(ubyte)[] validatedSound(string source, out string error)
+{
+    import bluelava.sulfur.native;
+    import std.path : extension;
+    import std.file : getSize;
+
+    string ext = extension(source).toLower;
+    const(ubyte)[] bytes;
+    if (!soundExtensions.canFind(ext) || !isFile(source) || getSize(source) > 128 * 1024 * 1024)
+    {
+        error = "Choose a supported audio file up to 128 MiB.";
+        return null;
+    }
+    bytes = cast(const(ubyte)[]) read(source);
+    sulfur_audio_decoder* decoder;
+    if (!bytes.length || sulfur_audio_load_memory(bytes.ptr, bytes.length, &decoder) != SULFUR_STATUS_SUCCESS)
+    {
+        error = "Cannot decode this audio file.";
+        return null;
+    }
+    scope (exit) sulfur_audio_decoder_destroy(decoder);
+    sulfur_audio_decoder_information info;
+    sulfur_audio_resource* resource;
+    if (sulfur_audio_decoder_get_information(decoder, &info) != SULFUR_STATUS_SUCCESS ||
+        sulfur_audio_decoder_create_resource_limited(decoder, &info.format, 128 * 1024 * 1024,
+            &resource) != SULFUR_STATUS_SUCCESS)
+    {
+        error = "Cannot decode this sound within the player memory limit.";
+        return null;
+    }
+    sulfur_audio_resource_destroy(resource);
+    return bytes;
+}
+
 /// Saves an imported or synthesized effect and enables audio for menu-only projects.
 string saveProjectSound(string root, string name, string source, bool whale, out string error, scope void delegate(string) watch = null)
 {
@@ -4340,29 +4375,8 @@ string saveProjectSound(string root, string name, string source, bool whale, out
         const(ubyte)[] bytes;
         if (source.length)
         {
-            if (!soundExtensions.canFind(ext) || !isFile(source) || getSize(source) > 128 * 1024 * 1024)
-            {
-                error = "Choose a supported audio file up to 128 MiB.";
-                return null;
-            }
-            bytes = cast(const(ubyte)[]) read(source);
-            sulfur_audio_decoder* decoder;
-            if (!bytes.length || sulfur_audio_load_memory(bytes.ptr, bytes.length, &decoder) != SULFUR_STATUS_SUCCESS)
-            {
-                error = "Cannot decode this audio file.";
-                return null;
-            }
-            scope (exit) sulfur_audio_decoder_destroy(decoder);
-            sulfur_audio_decoder_information info;
-            sulfur_audio_resource* resource;
-            if (sulfur_audio_decoder_get_information(decoder, &info) != SULFUR_STATUS_SUCCESS ||
-                sulfur_audio_decoder_create_resource_limited(decoder, &info.format, 128 * 1024 * 1024,
-                    &resource) != SULFUR_STATUS_SUCCESS)
-            {
-                error = "Cannot decode this sound within the player memory limit.";
-                return null;
-            }
-            sulfur_audio_resource_destroy(resource);
+            bytes = validatedSound(source, error);
+            if (!bytes.length) return null;
         }
         else
             bytes = soundWave(whale);
@@ -4375,7 +4389,11 @@ string saveProjectSound(string root, string name, string source, bool whale, out
             return null;
         mkdirRecurse(folder);
         import std.stdio : File;
-        if (watch !is null) watch(path);
+        if (watch !is null)
+        {
+            watch(path);
+            if (enable) watch(manifestPath);
+        }
         auto output = File(path, "wbx");
         scope (failure)
         {
@@ -7983,10 +8001,16 @@ string attachmentProblem(ref ProjectComposition composition, size_t entity, stri
 
 /// A screen has a real, reusable prefab entity even in a menu-only project.
 /// This prefab is not a startup instance and never changes which screens are displayed.
-bool linkScreen(string root, string resource, string path, string localId, out string error)
+bool linkScreen(string root, string resource, string path, string localId, out string error,
+    string* createdPath = null)
 {
     if (!path.length)
     {
+        if (!resource.startsWith("content://@ui:") || resource.length == "content://@ui:".length)
+        {
+            error = "Choose a screen with a valid identifier.";
+            return false;
+        }
         string name = resource["content://@ui:".length .. $];
         string id = "screen-" ~ slugIdentifier(name, "ui");
         ProjectComposition workspace;
@@ -8006,7 +8030,9 @@ bool linkScreen(string root, string resource, string path, string localId, out s
             if (exists(dirName(path)) && isSymlink(dirName(path)))
                 throw new Exception("Cannot create a screen entity in a linked prefab folder.");
             mkdirRecurse(dirName(path));
-            return writeOrderedPrefab(path, prefab, error);
+            if (!writeOrderedPrefab(path, prefab, error)) return false;
+            if (createdPath !is null) *createdPath = path;
+            return true;
         }
         catch (Exception ex) { error = ex.msg; return false; }
     }

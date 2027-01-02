@@ -11872,6 +11872,11 @@ unittest
     assert(controller.undo() && parseJSON(readText(path))["entities"].array.length == 2);
     assert(controller.redo() && parseJSON(readText(path))["entities"].array.length == 3);
     auto file = buildPath(root, "sample.wav");
+    write(file, "invalid audio");
+    pickAttachment(controller, ui, "Load file");
+    closeSelector(ui, controller, file);
+    auto imported = buildPath(game, "audio", "imports", "sample.wav");
+    assert(!exists(imported) && !hero()["components"].array.length);
     write(file, "RIFF\x2c\x00\x00\x00WAVEfmt \x10\x00\x00\x00" ~
         "\x01\x00\x01\x00\x80\xbb\x00\x00\x00\x77\x01\x00\x02\x00\x10\x00" ~
         "data\x08\x00\x00\x00\x00\x00\x00\x40\x00\xc0\x00\x00");
@@ -11891,4 +11896,14 @@ unittest
     assert(ui.dropdownLabels[resourceList].length && ui.dropdownLabels[resourceList][0].canFind("Audio"));
     controller.onUiEvent(buttonEvent(resourceInspect));
     assert(ui.texts[assetReport].canFind("Hero"), ui.texts[assetReport]);
+    reopen();
+    controller.onUiEvent(buttonEvent(modelerDuplicateIdentifier));
+    assert(parseJSON(readText(path))["entities"].array.length == 4);
+    controller.onUiEvent(buttonEvent(modelerDeleteIdentifier));
+    assert(exists(imported) && exists(file));
+    reopen();
+    controller.onUiEvent(buttonEvent(modelerDeleteIdentifier));
+    assert(!exists(imported) && exists(file));
+    assert(controller.undo() && exists(imported));
+    assert(controller.redo() && !exists(imported));
 }
