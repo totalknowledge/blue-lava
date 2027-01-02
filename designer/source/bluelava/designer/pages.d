@@ -50,6 +50,21 @@ enum flowDetailsIdentifier = "designer.flow.details";
 enum flowOpenIdentifier = "designer.flow.open";
 enum flowGroupIdentifier = "designer.flow.group";
 enum flowLinksIdentifier = "designer.flow.links";
+enum flowAddScreenIdentifier = "designer.flow.add-screen";
+enum flowArrangeIdentifier = "designer.flow.arrange";
+enum flowStartupIdentifier = "designer.flow.startup";
+enum flowPagesIdentifier = "designer.flow.pages";
+/// The part of the page that edits the buttons of the chosen step. The rows end in `.row`.
+enum flowEditorIdentifier = "designer.flow.editor";
+enum flowButtonIdentifier = "designer.flow.button";
+enum flowAddButtonIdentifier = "designer.flow.add-button";
+enum flowTextIdentifier = "designer.flow.button-text";
+enum flowActionStepIdentifier = "designer.flow.action-step";
+enum flowActionIdentifier = "designer.flow.action";
+enum flowTargetIdentifier = "designer.flow.action-target";
+enum flowValueIdentifier = "designer.flow.action-value";
+enum flowRemoveIdentifier = "designer.flow.action-remove";
+enum flowAdviceIdentifier = "designer.flow.advice";
 enum scriptFlowIdentifier = "designer.script.flow";
 enum inputPageIdentifier = "designer.page.input";
 enum settingsPageIdentifier = "designer.page.settings";
@@ -2630,6 +2645,65 @@ private UiControlDescription[] scriptSearchControls()
 }
 
 /// The graph of the game's flow, between the list of its steps and what is known about the chosen one.
+/// A control of the Flow Editor's inspector with its name to the left, which leaves room for the links below.
+private UiControlDescription flowRow(string labelText, UiControlDescription input, UiControlDescription[] buttons = null)
+{
+    UiControlDescription label = {
+        kind: UiControlKind.label,
+        text: labelText,
+    };
+    designerLabel(label);
+    label.placement.width = UiSize(UiSizeMode.fixed, 64);
+    UiControlDescription row = {
+        kind: UiControlKind.row,
+        identifier: input.identifier ~ ".row",
+        gap: 6,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        paneVertical: UiAlignment.center,
+        children: [label, input] ~ buttons,
+    };
+    return row;
+}
+
+private UiControlDescription flowField(string identifier, string name, string placeholder)
+{
+    UiControlDescription input = {
+        kind: UiControlKind.textField,
+        identifier: identifier,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        accessibilityName: name,
+    };
+    input.textField.placeholder = placeholder;
+    designerControl(input);
+    return input;
+}
+
+/// The buttons of the chosen step, and what a click on one does.
+private UiControlDescription flowEditor()
+{
+    UiControlDescription add = designerButton(flowAddButtonIdentifier, "Add button", "Add a button to this step");
+    add.placement.width = UiSize(UiSizeMode.fixed, 104);
+    UiControlDescription remove = designerButton(flowRemoveIdentifier, "Remove", "Remove this action of the button");
+    remove.placement.width = UiSize(UiSizeMode.fixed, 84);
+    UiControlDescription editor = {
+        kind: UiControlKind.column,
+        identifier: flowEditorIdentifier,
+        gap: 4,
+        visible: false,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [
+            flowRow("Button", inlineSelect(flowButtonIdentifier, "Button of this step"), [add]),
+            flowRow("Text", flowField(flowTextIdentifier, "Text of the button", "Text of the button")),
+            flowRow("A click", inlineSelect(flowActionStepIdentifier, "Actions of a click, in order"), [remove]),
+            flowRow("Action", inlineSelect(flowActionIdentifier, "What the click does")),
+            flowRow("Target", inlineSelect(flowTargetIdentifier, "What the action is for")),
+            flowRow("Value", flowField(flowValueIdentifier, "Value", "true, false, number or text")),
+            wrappedLabel(flowAdviceIdentifier, ""),
+        ],
+    };
+    return editor;
+}
+
 private UiControlDescription flowPage()
 {
     UiControlDescription search = {
@@ -2656,7 +2730,19 @@ private UiControlDescription flowPage()
     scripts.enabled = false;
     UiControlDescription fit = designerButton(flowFitIdentifier, "Fit to window", "Show the whole flow at once");
     fit.enabled = false;
-    UiControlDescription stepColumn = sideColumn("designer.flow.list", null, [scripts, fit, search, steps]);
+    UiControlDescription addScreen = designerButton(flowAddScreenIdentifier, "Add screen",
+        "Create a screen, to be connected with the others");
+    addScreen.enabled = false;
+    UiControlDescription arrange = designerButton(flowArrangeIdentifier, "Arrange again",
+        "Forget where the steps were moved to, and arrange all of them automatically");
+    arrange.enabled = false;
+    UiControlDescription view = {
+        kind: UiControlKind.row,
+        gap: 6,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: [fit, arrange],
+    };
+    UiControlDescription stepColumn = sideColumn("designer.flow.list", null, [addScreen, scripts, view, search, steps]);
 
     UiControlDescription image = {
         kind: UiControlKind.label,
@@ -2690,6 +2776,8 @@ private UiControlDescription flowPage()
     UiControlDescription group = designerButton(flowGroupIdentifier, "Show each",
         "Show the steps of this group one by one, or as one step again");
     group.visible = false;
+    UiControlDescription startup = checkbox(flowStartupIdentifier, "Open when the game starts");
+    startup.visible = false;
     UiControlDescription links = {
         kind: UiControlKind.collection,
         identifier: flowLinksIdentifier,
@@ -2703,7 +2791,8 @@ private UiControlDescription flowPage()
     UiControlDescription details = sideColumn("designer.flow.inspector", null, [
         wrappedLabel(flowTitleIdentifier, "Choose a step or a line"),
         wrappedLabel(flowDetailsIdentifier, "Lines show what leads from one step to the next."),
-        open, group, links,
+        open, group, startup, flowRow("Pages", inlineSelect(flowPagesIdentifier,
+            "Parts of this screen that are shown one at a time")), flowEditor(), links,
     ], 380);
     return page(flowPageIdentifier, "Flow Editor", [stepColumn, center, details]);
 }

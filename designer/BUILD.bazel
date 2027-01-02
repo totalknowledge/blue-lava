@@ -47,6 +47,8 @@ d_library(
         "source/bluelava/designer/designer.d",
         "source/bluelava/designer/edit_history.d",
         "source/bluelava/designer/flow.d",
+        "source/bluelava/designer/flow_edit.d",
+        "source/bluelava/designer/flow_notes.d",
         "source/bluelava/designer/flow_panel.d",
         "source/bluelava/designer/input_mapping.d",
         "source/bluelava/designer/interface_designer.d",

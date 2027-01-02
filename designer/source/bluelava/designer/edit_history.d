@@ -159,6 +159,10 @@ struct EditEntry
     string label;
     FileState[] before;
     FileState[] after;
+    /// Counts the edits of all histories, so that the latest of several can be found.
+    ulong order;
+    /// Made in the Flow Editor, whose page undoes its edits of every file.
+    bool flow;
 }
 
 /// The undo and redo stacks of one open file or editor.
@@ -204,9 +208,12 @@ final class EditHistory
         record(label, before, true);
     }
 
-    bool record(string label, const FileState[] before, bool compact = false)
+    bool record(string label, const FileState[] before, bool compact = false, bool flow = false)
     {
+        static ulong edits;
         EditEntry entry;
+        entry.order = ++edits;
+        entry.flow = flow;
         entry.label = label;
         foreach (state; before)
         {
@@ -294,6 +301,31 @@ final class EditHistory
         undoStack ~= entry;
         label = entry.label;
         return true;
+    }
+
+    /// The place of the next undo or redo among the edits of all histories when it is one of the Flow
+    /// Editor and the files are as it left them, or 0.
+    ulong flowStep(bool backward) const
+    {
+        const stack = backward ? undoStack : redoStack;
+        if (stack.length == 0 || !stack[$ - 1].flow)
+        {
+            return 0;
+        }
+        foreach (state; backward ? stack[$ - 1].after : stack[$ - 1].before)
+        {
+            auto now = FileState.capture(state.path);
+            if (now.exists != state.exists || now.text != state.text)
+            {
+                return 0;
+            }
+        }
+        return stack[$ - 1].order;
+    }
+
+    void clearRedo()
+    {
+        redoStack = null;
     }
 
     void clear()

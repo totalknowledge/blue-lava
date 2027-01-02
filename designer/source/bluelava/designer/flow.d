@@ -6,8 +6,9 @@
 /// scripts. Nothing of the project runs, and nothing is written.
 module bluelava.designer.flow;
 
+import bluelava.designer.flow_notes : FlowNotes;
 import bluelava.designer.interface_designer : contentPath;
-import bluelava.designer.projects : callbackFunction;
+import bluelava.designer.projects : callbackFunction, startupInstance;
 import bluelava.designer.script_flow;
 import bluelava.designer.script_languages;
 import bluelava.designer.script_tree : ScriptTree, parseScript;
@@ -50,9 +51,14 @@ struct FlowNode
     size_t line;
     /// True for a page, which no file declares: the Designer concludes it from how the controls are used.
     bool inferred;
+    /// False for a page that its screen does not show when it opens.
+    bool opensFirst = true;
     /// The group that the node belongs to when it is shown by itself, or the group that the node is.
     string group;
     size_t count;
+    /// The buttons that the player finds here, by their identifiers, and their texts.
+    const(string)[] buttons;
+    const(string)[] buttonLabels;
     double x = 0;
     double y = 0;
 }
@@ -81,13 +87,21 @@ struct FlowLink
     string note;
     /// The control that the player uses, when there is one.
     string control;
+    /// For a link that one entry of a JSON file makes, and that the Flow Editor can change: the kind and the
+    /// target of the button's action, or `startupLink` for the startup screen.
+    string kind;
+    string target;
 }
+
+enum startupLink = "startup";
 
 struct FlowGraph
 {
     FlowNode[] nodes;
     FlowLink[] links;
     string[] problems;
+    /// The handlers that controls call, as `callOf` writes them.
+    string[] calls;
 
     size_t find(string id) const
     {
@@ -108,13 +122,79 @@ private enum double columnGap = 152;
 private enum double rowGap = 44;
 
 /// Reads the flow of the project at `projectRoot`. Problems with single files are reported in the result.
-/// It ends early, with part of the flow, once `cancelled` is set.
-FlowGraph readFlow(string projectRoot, const(shared(bool))* cancelled = null)
+/// It ends early, with part of the flow, once `cancelled` is set. Without `scripts` it has only what the JSON
+/// files say, which takes no time to speak of.
+FlowGraph readFlow(string projectRoot, const(shared(bool))* cancelled = null, bool scripts = true)
 {
     auto reader = FlowReader(projectRoot);
     reader.cancelled = cancelled;
+    reader.followsScripts = scripts;
     reader.read();
     return reader.graph;
+}
+
+/// The flow that the JSON files give now, with what `before` knew from the scripts where its steps are still
+/// there. It is shown until the scripts have been read again.
+FlowGraph updateFlow(const FlowGraph before, FlowGraph now)
+{
+    size_t[string] places;
+    foreach (index, ref node; now.nodes)
+    {
+        places[node.id] = index;
+    }
+    foreach (ref node; before.nodes)
+    {
+        if (node.id !in places && (node.kind == FlowNodeKind.script || node.kind == FlowNodeKind.session ||
+            node.kind == FlowNodeKind.cutscene))
+        {
+            places[node.id] = now.nodes.length;
+            now.nodes ~= node;
+        }
+    }
+    foreach (ref link; before.links)
+    {
+        auto from = before.nodes[link.from].id in places;
+        auto to = before.nodes[link.to].id in places;
+        bool read = link.source == FlowLinkSource.script || link.script.length != 0;
+        string call = callOf(link.control, link.script, link.handler);
+        if (!read || from is null || to is null || (before.calls.canFind(call) && !now.calls.canFind(call)) ||
+            (before.nodes[link.from].buttons.canFind(link.control) && !now.nodes[*from].buttons.canFind(link.control)))
+        {
+            continue;
+        }
+        FlowLink kept = link;
+        kept.from = *from;
+        kept.to = *to;
+        now.links ~= kept;
+    }
+    // A state that only a changed button led to is gone.
+    auto linked = new bool[now.nodes.length];
+    foreach (ref link; now.links)
+    {
+        linked[link.from] = linked[link.to] = true;
+    }
+    size_t[] moved = new size_t[now.nodes.length];
+    FlowNode[] kept;
+    foreach (index, ref node; now.nodes)
+    {
+        moved[index] = kept.length;
+        if (linked[index] || node.kind != FlowNodeKind.session)
+        {
+            kept ~= node;
+        }
+    }
+    now.nodes = kept;
+    foreach (ref link; now.links)
+    {
+        link.from = moved[link.from];
+        link.to = moved[link.to];
+    }
+    return now;
+}
+
+private string callOf(string control, string script, string handler)
+{
+    return control ~ ">" ~ script ~ "." ~ handler;
 }
 
 /// The links between two nodes, which are drawn as one line.
@@ -126,6 +206,8 @@ struct FlowEdge
     size_t[] links;
     FlowLinkSource source;
     string label;
+    /// Whether an entry of a JSON file makes one of the links, so that the line can be moved.
+    bool movable;
 }
 
 FlowEdge[] flowEdges(const FlowGraph graph)
@@ -151,6 +233,7 @@ FlowEdge[] flowEdges(const FlowGraph graph)
             const link = graph.links[index];
             // One certain way is enough to draw the line as certain.
             edge.source = link.source < edge.source ? link.source : edge.source;
+            edge.movable = edge.movable || link.kind.length != 0;
             if (link.trigger.length != 0 && !triggers.canFind(link.trigger))
             {
                 triggers ~= link.trigger;
@@ -164,12 +247,78 @@ FlowEdge[] flowEdges(const FlowGraph graph)
 }
 
 /// The graph to show: similar nodes are gathered in groups, except for those in `opened`, and all of them
-/// have a place.
-FlowGraph arrangeFlow(const FlowGraph full, const string[] opened = null)
+/// have a place: that in `places`, or one beside what leads to them.
+FlowGraph arrangeFlow(const FlowGraph full, const string[] opened = null, const double[2][string] places = null)
 {
     FlowGraph graph = gatherGroups(full, opened);
     placeNodes(graph);
+    if (places.length != 0)
+    {
+        placeBesides(graph, places);
+    }
     return graph;
+}
+
+/// The group that hides the node `id` when it is not opened, or null.
+string groupOf(const FlowGraph full, string id)
+{
+    const each = gatherGroups(full, null, true);
+    size_t node = each.find(id);
+    return node == size_t.max ? null : each.nodes[node].group;
+}
+
+/// Puts the nodes where the author left them, and each other one on free ground.
+private void placeBesides(ref FlowGraph graph, const double[2][string] places)
+{
+    FlowBox[] taken;
+    auto placed = new bool[graph.nodes.length];
+    foreach (index, ref node; graph.nodes)
+    {
+        if (auto place = node.id in places)
+        {
+            node.x = (*place)[0];
+            node.y = (*place)[1];
+            placed[index] = true;
+            taken ~= FlowBox(node.x, node.y, flowNodeWidth, flowNodeHeight);
+        }
+    }
+    foreach (index, ref node; graph.nodes)
+    {
+        if (placed[index])
+        {
+            continue;
+        }
+        foreach (ref link; graph.links)
+        {
+            if (link.to == index && placed[link.from])
+            {
+                node.x = graph.nodes[link.from].x + flowNodeWidth + columnGap;
+                node.y = graph.nodes[link.from].y;
+                break;
+            }
+        }
+        FlowBox box = FlowBox(node.x - 12, node.y - 12, flowNodeWidth + 24, flowNodeHeight + 24);
+        while (taken.any!(other => other.meets(box)))
+        {
+            box.y += flowNodeHeight + rowGap;
+        }
+        node.x = box.x + 12;
+        node.y = box.y + 12;
+        placed[index] = true;
+        taken ~= FlowBox(node.x, node.y, flowNodeWidth, flowNodeHeight);
+    }
+}
+
+/// Whether a line that the author draws can start at the node.
+bool flowLeadsOn(const FlowNode node)
+{
+    return node.kind == FlowNodeKind.start || (isScreen(node) && node.relative.length != 0);
+}
+
+/// Whether the node is a screen or a part of one.
+bool isScreen(const FlowNode node)
+{
+    return node.kind == FlowNodeKind.screen || node.kind == FlowNodeKind.page || node.kind == FlowNodeKind.dialog;
 }
 
 /// Nodes whose title, file, or links contain `text`, for the search field.
@@ -355,7 +504,7 @@ double[2][] flowCurve(const FlowGraph graph, const FlowEdge edge)
 
 // --- Groups ---
 
-private FlowGraph gatherGroups(const FlowGraph full, const string[] opened)
+private FlowGraph gatherGroups(const FlowGraph full, const string[] opened, bool openAll = false)
 {
     string[] keys;
     size_t[][string] members;
@@ -389,7 +538,7 @@ private FlowGraph gatherGroups(const FlowGraph full, const string[] opened)
     {
         size_t[] inside = members[key];
         bool alone = key.endsWith(":");
-        if (inside.length <= (alone ? 1 : 3))
+        if (inside.length <= (alone && full.nodes[inside[0]].kind == FlowNodeKind.script ? 1 : 3))
         {
             continue;
         }
@@ -397,7 +546,7 @@ private FlowGraph gatherGroups(const FlowGraph full, const string[] opened)
         {
             groupOf[index] = key;
         }
-        if (opened.canFind(key))
+        if (openAll || opened.canFind(key))
         {
             continue;
         }
@@ -610,6 +759,8 @@ private struct FlowReader
 {
     FlowGraph graph;
     const(shared(bool))* cancelled;
+    bool followsScripts = true;
+    private FlowNotes notes;
     private string projectRoot;
     private string sourceRoot;
     private size_t[string] places;
@@ -619,6 +770,7 @@ private struct FlowReader
         FlowScreenSource source;
         string relative;
         string[string] labels;
+        string[] buttons;
         JSONValue[] actions;
     }
 
@@ -635,6 +787,7 @@ private struct FlowReader
     {
         this.projectRoot = projectRoot.length == 0 ? null : buildNormalizedPath(absolutePath(projectRoot));
         sourceRoot = buildPath(this.projectRoot, "project", "game");
+        notes = FlowNotes.load(sourceRoot);
     }
 
     void read()
@@ -682,7 +835,10 @@ private struct FlowReader
             }
         }
         readActions();
-        readScripts(manifest);
+        if (followsScripts)
+        {
+            readScripts(manifest);
+        }
         // The game goes from the start through its opening cutscenes to the first state.
         size_t[] openings;
         foreach (ref known; graph.links)
@@ -700,7 +856,31 @@ private struct FlowReader
         {
             link(FlowLink(start, first, null, FlowLinkSource.json, file));
         }
+        listButtons();
         dropFrames();
+    }
+
+    /// Tells each step which buttons it has.
+    private void listButtons()
+    {
+        foreach (index, ref screen; screens)
+        {
+            size_t first = front(index);
+            foreach (ref control; screen.source.controls)
+            {
+                if (control.isPage)
+                {
+                    size_t page = partOf(index, control.identifier);
+                    graph.nodes[page].opensFirst = page == first;
+                }
+                if (control.isButton && screen.buttons.canFind(control.identifier))
+                {
+                    size_t place = holder(index, control.identifier);
+                    graph.nodes[place].buttons ~= control.identifier;
+                    graph.nodes[place].buttonLabels ~= label(index, control.identifier);
+                }
+            }
+        }
     }
 
     /// Leaves out the screens that only hold their pages, because each page says which screen it is in.
@@ -957,6 +1137,7 @@ private struct FlowReader
             screen.actions = objects(definition, "actions");
             collectControls(*tree, null, screen);
             markPages(*tree, screen);
+            correctPages(*tree, screen);
             foreach (ref action; screen.actions)
             {
                 FlowStep step;
@@ -967,6 +1148,10 @@ private struct FlowReader
                 {
                     if (control.identifier == controlOf(action))
                     {
+                        if (step.kind == "handler")
+                        {
+                            graph.calls ~= callOf(control.identifier, step.script, step.handler);
+                        }
                         control.steps ~= step;
                     }
                 }
@@ -1020,8 +1205,14 @@ private struct FlowReader
             if (shown is null || shown.type != JSONType.false_)
             {
                 screens[place].source.visible = true;
-                link(FlowLink(session(startState), front(place), null, FlowLinkSource.json,
-                    relative(buildPath(sourceRoot, "manifest.json")), 0, null, null, "Shown from the start"));
+                FlowLink made = FlowLink(session(startState), front(place), null, FlowLinkSource.json,
+                    relative(buildPath(sourceRoot, "manifest.json")), 0, null, null, "Shown from the start");
+                if (text(instance, "instanceIdentifier", null) == startupInstance)
+                {
+                    made.kind = startupLink;
+                    made.target = resource;
+                }
+                link(made);
             }
         }
     }
@@ -1097,6 +1288,10 @@ private struct FlowReader
                 screen.labels[control.identifier] = label;
             }
             screen.source.controls ~= control;
+            if (kind == "button")
+            {
+                screen.buttons ~= control.identifier;
+            }
         }
         foreach (child; childrenOf(node))
         {
@@ -1177,6 +1372,40 @@ private struct FlowReader
             }
             level = below;
         }
+    }
+
+    /// Applies what the author said about the pages that `markPages` found.
+    private void correctPages(JSONValue root, ref Screen screen)
+    {
+        auto corrections = screen.source.identifier in notes.pages;
+        if (corrections is null)
+        {
+            return;
+        }
+        foreach (ref control; screen.source.controls)
+        {
+            if (auto page = control.identifier in *corrections)
+            {
+                control.isPage = *page && !control.isDialog;
+            }
+        }
+        void hold(JSONValue node, string page)
+        {
+            string identifier = text(node, "identifier", null);
+            foreach (ref control; screen.source.controls)
+            {
+                if (identifier.length != 0 && control.identifier == identifier)
+                {
+                    control.page = page;
+                    page = control.isPage || control.isDialog ? identifier : page;
+                }
+            }
+            foreach (child; childrenOf(node))
+            {
+                hold(child, page);
+            }
+        }
+        hold(root, null);
     }
 
     private static void collectNames(JSONValue node, ref bool[string] names)
@@ -1286,6 +1515,9 @@ private struct FlowReader
                 size_t from = holder(index, control);
                 FlowLink made = FlowLink(from, size_t.max, label(index, control), FlowLinkSource.json, screen.relative);
                 made.control = control;
+                made.kind = kind;
+                made.target = text(action, kind == "showScreen" || kind == "pushOverlay" || kind == "popOverlay" ?
+                    "screen" : "target", null);
                 switch (kind)
                 {
                     case "newGame", "continueGame", "resumeGame": made.to = session(sessionActive); break;
@@ -1338,11 +1570,28 @@ private struct FlowReader
                         break;
                     }
                     case "showControl", "toggleControl":
-                        if (auto page = "page/" ~ screen.source.identifier ~ "/" ~ text(action, "target", null) in places)
-                        {
-                            made.to = *page;
-                        }
+                        made.to = partOf(index, text(action, "target", null));
                         break;
+                    case "hideControl":
+                    {
+                        // Closing a dialog returns to what opened it.
+                        size_t dialog = partOf(index, text(action, "target", null));
+                        if (dialog != size_t.max && graph.nodes[dialog].kind == FlowNodeKind.dialog && dialog == from)
+                        {
+                            foreach (ref other; screen.actions)
+                            {
+                                if (["showControl", "toggleControl"].canFind(text(other, "kind", null)) &&
+                                    text(other, "target", null) == text(action, "target", null))
+                                {
+                                    made.to = holder(index, controlOf(other));
+                                    made.note = "Closes the dialog";
+                                    link(made);
+                                }
+                            }
+                        }
+                        made.to = size_t.max;
+                        break;
+                    }
                     default: break;
                 }
                 link(made);
@@ -1353,6 +1602,14 @@ private struct FlowReader
                 }
             }
         }
+    }
+
+    /// The node of a page or dialog of a screen.
+    private size_t partOf(size_t screen, string control) const
+    {
+        string name = screens[screen].source.identifier ~ "/" ~ control;
+        auto page = "page/" ~ name in places;
+        return page !is null ? *page : places.get("dialog/" ~ name, size_t.max);
     }
 
     private size_t missing(string name)

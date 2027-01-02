@@ -15,6 +15,8 @@ import bluelava.designer.edit_history : EditHistory, FileState, captureFiles;
 import bluelava.designer.assets;
 import bluelava.designer.input_mapping;
 import bluelava.designer.flow : FlowNode, FlowNodeKind;
+import bluelava.designer.flow_edit : FlowEditing;
+import bluelava.designer.flow_notes : FlowNotes;
 import bluelava.designer.flow_panel : FlowCanvas, FlowPanel;
 import bluelava.designer.interface_designer;
 import bluelava.designer.modeling;
@@ -76,9 +78,9 @@ import std.algorithm.searching : canFind, countUntil, endsWith, findSplit, start
 import std.algorithm.sorting : sort;
 import std.array : array, join, replace;
 import std.conv : to;
-import std.file : exists, getSize, isFile, readText, write;
+import std.file : mkdirRecurse, exists, getSize, isFile, readText, write;
 import std.json : JSONOptions, JSONType, JSONValue, parseJSON;
-import std.path : absolutePath, baseName, buildNormalizedPath, buildPath, extension, pathSeparator, stripExtension;
+import std.path : absolutePath, baseName, buildNormalizedPath, buildPath, dirName, extension, pathSeparator, stripExtension;
 import std.string : indexOf, lastIndexOf, split, strip, toLower;
 import std.uni : toUpper;
 import std.utf : toUTF32, toUTF8;
@@ -1417,7 +1419,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         player = new PlayerLink(cast(RunInput) runner);
         this.cliExecutable = cliExecutable;
         this.projects = projects;
-        flowPanel = new FlowPanel(ui, &openScriptAt, &openFlowNode);
+        flowPanel = new FlowPanel(ui, new FlowEdits, &openScriptAt, &openFlowNode);
     }
 
     /// Gives the Domain Modeler a live viewport. Without one it shows the hierarchy and Property
@@ -7505,7 +7507,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
     }
 
     /// Opens what a step of the flow was read from: its screen, or its domain.
-    private void openFlowNode(FlowNode node, string control)
+    private void openFlowNode(const FlowNode node, string control)
     {
         if (node.kind == FlowNodeKind.domain)
         {
@@ -7539,6 +7541,150 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             showStatus("This comes from " ~ node.relative ~ ".");
         }
+    }
+
+    /// Writes what the Flow Editor changes, with the UI Designer's documents and edit history.
+    private final class FlowEdits : FlowEditing
+    {
+        InterfaceDocument open(string relative, out string error)
+        {
+            // While another page is shown its fields may be in use.
+            if (shownPage == flowPageIdentifier)
+            {
+                commitInterfaceFields();
+            }
+            return InterfaceDocument.load(buildNormalizedPath(projects.openProjectPath(), relative), error);
+        }
+
+        bool save(InterfaceDocument document, string label, out string error)
+        {
+            FileState before = FileState.capture(document.path);
+            if (!document.save(error))
+            {
+                return false;
+            }
+            recordFlow("ui:" ~ document.path, label, [before]);
+            if (uiDocument !is null && uiDocument.path == document.path)
+            {
+                reloadInterface();
+            }
+            showStatus("Saved " ~ relativeInterfacePath(document.path) ~ ".");
+            return true;
+        }
+
+        ButtonAction[] actions(InterfaceDocument document)
+        {
+            return projectButtonActions(interfaceSourceRoot(), relativeInterfacePath(document.path), uiFiles);
+        }
+
+        string[] targets(InterfaceDocument document, string kind, out string[] labels)
+        {
+            return flowActionTargetOptions(document, kind, labels);
+        }
+
+        string advice(InterfaceDocument document, size_t row)
+        {
+            foreach (index; 0 .. document.buttonActionCount(row))
+            {
+                string kind = document.buttonAction(row, index).kind;
+                string missing = actionIsSessionFlow(kind) ? sessionActionAdvice(document, row, kind) : null;
+                if (missing.length != 0)
+                {
+                    return missing;
+                }
+            }
+            return null;
+        }
+
+        void newScreen()
+        {
+            beginNewInterface();
+        }
+
+        string startup()
+        {
+            string error;
+            return readStartupInterface(projects.openProjectPath(), error);
+        }
+
+        bool setStartup(string relative, out string error)
+        {
+            string project = projects.openProjectPath();
+            string manifest = buildPath(interfaceSourceRoot(), "manifest.json");
+            string resource = relative.length == 0 ? null :
+                interfaceResource(interfaceSourceRoot(), relative["project/game/".length .. $], error);
+            FileState before = FileState.capture(manifest);
+            if (error.length != 0 || !writeStartupInterface(project, resource, error))
+            {
+                return false;
+            }
+            // The Domain Modeler edits the same file, so the edit belongs in its history.
+            recordFlow(composition.manifestPath.length == 0 ? "modeler:" ~ manifest : modelerHistoryKey(),
+                resource.length == 0 ? "Clear the startup screen" : "Change the startup screen", [before]);
+            refreshStartupInterface();
+            showStatus(resource.length == 0 ? "No screen opens when the game starts." :
+                "The game starts with " ~ resource["content://@ui:".length .. $] ~ ".");
+            return true;
+        }
+
+        bool saveNotes(string text, string label, out string error)
+        {
+            string path = FlowNotes.file(interfaceSourceRoot());
+            FileState before = FileState.capture(path);
+            FileState after = FileState(path, true, text);
+            try
+            {
+                mkdirRecurse(dirName(path));
+            }
+            catch (Exception failure)
+            {
+                error = failure.msg;
+                return false;
+            }
+            if (!after.restore(error))
+            {
+                return false;
+            }
+            recordFlow("flow:" ~ path, label, [before]);
+            return true;
+        }
+
+        void say(string message)
+        {
+            showStatus(message);
+        }
+    }
+
+    private void recordFlow(string key, string label, const FileState[] before)
+    {
+        if (history(key).record(label, before, false, true))
+        {
+            // What was undone in another file cannot come back after a new edit.
+            foreach (edits; histories)
+            {
+                if (edits.flowStep(false) != 0)
+                {
+                    edits.clearRedo();
+                }
+            }
+        }
+    }
+
+    /// The history with the latest edit of the Flow Editor, or the earliest one that was undone.
+    private EditHistory flowHistory(bool backward)
+    {
+        EditHistory found;
+        ulong best;
+        foreach (edits; histories)
+        {
+            ulong order = edits.flowStep(backward);
+            if (order != 0 && (found is null || (backward ? order > best : order < best)))
+            {
+                found = edits;
+                best = order;
+            }
+        }
+        return found;
     }
 
     /// The Flow Editor's page, for tests and for the program's end.
@@ -8184,7 +8330,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             commitInterfaceFields();
         }
-        EditHistory edits = pageHistory();
+        EditHistory edits = shownPage == flowPageIdentifier ? flowHistory(backward) : pageHistory();
         string label;
         string error;
         if (edits is null || !(backward ? edits.undo(label, error) : edits.redo(label, error)))
@@ -8212,7 +8358,21 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         else
         {
-            reloadInterface();
+            if (uiDocument !is null && !exists(uiDocument.path))
+            {
+                // The edit that was undone had created the file.
+                uiDocument = null;
+                uiDirty = false;
+            }
+            if (uiDocument !is null)
+            {
+                reloadInterface();
+            }
+            refreshInterfaces();
+            if (shownPage == flowPageIdentifier)
+            {
+                flowPanel.refresh(projects.openProjectPath());
+            }
         }
         showStatus((backward ? "Undid " : "Redid ") ~ label ~ ".");
         return true;
@@ -10876,6 +11036,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         refreshInterfaces();
         showInterface(0);
         showStatus("Created " ~ relativeInterfacePath(created.path) ~ ".");
+        if (shownPage == flowPageIdentifier)
+        {
+            recordFlow("ui:" ~ created.path, "Add screen " ~ created.identifier(), [FileState(created.path, false)]);
+            flowPanel.screenAdded(projects.openProjectPath(), "screen/" ~ created.identifier());
+        }
     }
 
     private string[] collectInterfaceReferences(string resource, string excludeFile = null)
@@ -11847,11 +12012,11 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
     }
 
-    private string[] flowActionTargetOptions(string kind, out string[] labels)
+    private string[] flowActionTargetOptions(InterfaceDocument document, string kind, out string[] labels)
     {
         import std.algorithm.searching : canFind;
         string sourceRoot = interfaceSourceRoot();
-        string current = relativeInterfacePath(uiDocument.path);
+        string current = relativeInterfacePath(document.path);
         string[] values;
         labels = null;
         if (kind == "pushOverlay" || kind == "popOverlay")
@@ -11891,13 +12056,13 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if (actionTargetsControl(kind))
         {
             bool needMotion = actionTargetsAnimation(kind);
-            foreach (row, node; uiDocument.nodes)
+            foreach (row, node; document.nodes)
             {
                 if (node.identifier.length == 0)
                 {
                     continue;
                 }
-                if (needMotion && !uiDocument.motion(row).enabled)
+                if (needMotion && !document.motion(row).enabled)
                 {
                     continue;
                 }
@@ -11933,9 +12098,9 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 labels ~= stateTarget;
             }
             // Also include any custom `state:<key>` already referenced by bindings or actions in this file.
-            foreach (row; 0 .. uiDocument.nodes.length)
+            foreach (row; 0 .. document.nodes.length)
             {
-                string bound = uiDocument.binding(row);
+                string bound = document.binding(row);
                 if (bound.startsWith("script:"))
                 {
                     string key = "state:" ~ bound["script:".length .. $];
@@ -11954,6 +12119,22 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             return values;
         }
         return values;
+    }
+
+    /// What the project lacks for the button's action `kind` to work, or null.
+    private string sessionActionAdvice(InterfaceDocument document, size_t row, string kind)
+    {
+        string prerequisite = sessionActionPrerequisite(interfaceSourceRoot(), kind);
+        if (prerequisite.length == 0 && (kind == "newGame" || kind == "continueGame"))
+        {
+            ButtonAction[] actions;
+            foreach (index; 0 .. document.buttonActionCount(row))
+            {
+                actions ~= document.buttonAction(row, index);
+            }
+            prerequisite = gameStartGuidance(interfaceSourceRoot(), actions);
+        }
+        return prerequisite;
     }
 
     private void showButtonAction()
@@ -12029,7 +12210,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         if (showTarget)
         {
             string[] targetLabels;
-            buttonActionTargets = flowActionTargetOptions(saved.kind, targetLabels);
+            buttonActionTargets = flowActionTargetOptions(uiDocument, saved.kind, targetLabels);
             UiDropdownItem[] targetItems;
             ulong targetSelected;
             foreach (index, target; buttonActionTargets)
@@ -12068,16 +12249,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         }
         if (selected != 0 && actionIsSessionFlow(saved.kind) && fieldText(designerProblemIdentifier).length == 0)
         {
-            string prerequisite = sessionActionPrerequisite(interfaceSourceRoot(), saved.kind);
-            if (prerequisite.length == 0 && (saved.kind == "newGame" || saved.kind == "continueGame"))
-            {
-                ButtonAction[] actions;
-                foreach (index; 0 .. count)
-                {
-                    actions ~= uiDocument.buttonAction(uiSelected, index);
-                }
-                prerequisite = gameStartGuidance(interfaceSourceRoot(), actions);
-            }
+            string prerequisite = sessionActionAdvice(uiDocument, uiSelected, saved.kind);
             if (prerequisite.length != 0)
             {
                 setField(designerProblemIdentifier, prerequisite);
@@ -12133,7 +12305,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             if (actionUsesTargetDropdown(action.kind))
             {
                 string[] labels;
-                string[] options = flowActionTargetOptions(action.kind, labels);
+                string[] options = flowActionTargetOptions(uiDocument, action.kind, labels);
                 if (action.kind == "playSound" && !options.length)
                 {
                     showInterfaceInspector();

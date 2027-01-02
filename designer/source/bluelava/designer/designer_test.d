@@ -7,6 +7,8 @@ import bluelava.designer.build_command;
 import bluelava.designer.build_process : BuildProcess;
 import bluelava.designer.player_link : RunInput;
 import bluelava.designer.designer;
+import bluelava.designer.flow : FlowEdge, FlowGraph;
+import bluelava.designer.flow_panel : FlowCanvas, FlowCanvasListener;
 import bluelava.designer.input_mapping : inputKeyCaption, inputKeys;
 import bluelava.designer.interface_designer;
 import bluelava.designer.options;
@@ -11237,8 +11239,10 @@ unittest
     controller.onUiEvent(buttonEvent(scriptFlowIdentifier));
     assert(rowOf(flowStepsIdentifier, "Quit") != 0 && rowOf(flowStepsIdentifier, "Paused") == 0);
 
-    // A way from JSON opens the button in the UI Designer.
+    // A way from JSON shows its button, which opens in the UI Designer.
     choose(flowLinksIdentifier, "Help");
+    assert(ui.visible[flowPageIdentifier] && ui.texts[flowTextIdentifier] == "Help");
+    controller.onUiEvent(buttonEvent(flowOpenIdentifier));
     assert(ui.visible[designerPageIdentifier] && !ui.visible[flowPageIdentifier]);
     assert(controller.openInterface().path.canFind("title.json"));
 
@@ -11248,6 +11252,336 @@ unittest
     edited.controlIdentifier = flowSearchIdentifier;
     controller.onUiEvent(edited);
     assert(rowOf(flowStepsIdentifier, "Help") != 0 && rowOf(flowStepsIdentifier, "Quit") == 0);
+}
+
+/// Keeps what the Flow Editor draws, and plays the pointer.
+private final class FakeFlowCanvas : FlowCanvas
+{
+    FlowCanvasListener listener;
+    FlowGraph graph;
+    FlowEdge[] edges;
+    size_t node;
+    size_t edge;
+
+    void setListener(FlowCanvasListener listener) { this.listener = listener; }
+    void show(FlowGraph graph, FlowEdge[] edges, size_t node, size_t edge, const bool[] found)
+    {
+        this.graph = graph;
+        this.edges = edges;
+        this.node = node;
+        this.edge = edge;
+    }
+    void setVisible(bool visible) {}
+    void fit() {}
+    void restart() {}
+    void reveal(size_t node) {}
+
+    size_t at(string id)
+    {
+        size_t found = graph.find(id);
+        string known;
+        foreach (ref node; graph.nodes)
+        {
+            known ~= node.id ~ " ";
+        }
+        assert(found != size_t.max, id ~ " is not among " ~ known);
+        return found;
+    }
+
+    void connect(string from, string to) { listener.flowConnected(at(from), at(to)); }
+
+    size_t line(string from, string to)
+    {
+        foreach (index, ref line; edges)
+        {
+            if (graph.nodes[line.from].id == from && graph.nodes[line.to].id == to)
+            {
+                return index;
+            }
+        }
+        return size_t.max;
+    }
+
+    string labelOf(string from, string to)
+    {
+        size_t index = line(from, to);
+        return index == size_t.max ? null : edges[index].label;
+    }
+}
+
+// The Flow Editor: make a game's screens, connect them, change and remove the links, and undo all of it.
+unittest
+{
+    import bluelava.designer.flow_notes : FlowNotes;
+
+    string root = scratchDirectory("flow-assemble");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "project");
+    writeBareProject(project, "flow", "Flow");
+    string game = buildPath(project, "project", "game");
+    string manifest = buildPath(game, "manifest.json");
+    write(manifest, "{\n  \"identifier\": \"flow\",\n  \"title\": \"Flow\",\n  \"kept\": [1,   2],\n" ~
+        "  \"scripts\": [\"content://@script:tour\"]\n}\n");
+    mkdirRecurse(buildPath(game, "script"));
+    write(buildPath(game, "script", "tour.json"),
+        `{"identifier":"tour","resource":"game://@script:tour.js","language":"javascript","handlers":["start"]}`);
+    write(buildPath(game, "script", "tour.js"), "function start() {\n    bluelava.session_pause();\n}\n");
+    const untouched = readText(manifest);
+
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli",
+        new ProjectCatalog(buildPath(root, "settings.json"), root));
+    auto canvas = new FakeFlowCanvas;
+    controller.attachFlowCanvas(canvas);
+    controller.startup(project);
+    scope (exit) controller.flow().stop();
+
+    void pick(string list, string label)
+    {
+        ulong found;
+        foreach (index, known; ui.dropdownLabels.get(list, null))
+        {
+            found = known == label ? index + 1 : found;
+        }
+        assert(found != 0, label ~ " is not in " ~ ui.dropdownLabels.get(list, null).to!string);
+        UiEvent event;
+        event.kind = UiEventKind.dropdownSelectionChanged;
+        event.controlIdentifier = list;
+        event.itemId = found;
+        ui.dropdownChoice[list] = found;
+        controller.onUiEvent(event);
+    }
+    string picked(string list)
+    {
+        size_t item = cast(size_t) ui.dropdownChoice.get(list, 0);
+        return item == 0 ? null : ui.dropdownLabels[list][item - 1];
+    }
+    void addScreen(string name)
+    {
+        controller.onUiEvent(buttonEvent(flowAddScreenIdentifier));
+        ui.texts[designerNewNameIdentifier] = name;
+        controller.onUiEvent(dialogEvent(designerNewDialogIdentifier));
+        assert(exists(buildPath(game, "ui", name ~ ".json")), ui.texts.get(designerNewErrorIdentifier, null));
+    }
+    string file(string name)
+    {
+        return readText(buildPath(game, "ui", name ~ ".json"));
+    }
+
+    controller.onUiEvent(buttonEvent(moduleScriptIdentifier));
+    controller.flow().finish();
+    addScreen("title");
+    addScreen("help");
+    assert(ui.texts[flowTitleIdentifier] == "Help" && canvas.node == canvas.at("screen/help"));
+
+    // The startup screen, by a line from the start, and by the checkbox of the screen.
+    canvas.connect("start", "screen/title");
+    assert(canvas.line("session/active", "screen/title") != size_t.max);
+    assert(readText(manifest).canFind("content://@ui:title") && readText(manifest).canFind(`"kept": [1,   2]`));
+    assert(ui.values[flowStartupIdentifier] == 1);
+    canvas.listener.flowEdgeMoved(canvas.line("session/active", "screen/title"), canvas.at("screen/help"));
+    assert(readText(manifest).canFind("@ui:help") && !readText(manifest).canFind("@ui:title"));
+    assert(controller.undo());
+    assert(readText(manifest).canFind("@ui:title") && canvas.line("session/active", "screen/title") != size_t.max);
+
+    // A screen without buttons gets one for its first line.
+    canvas.connect("screen/title", "screen/help");
+    assert(canvas.labelOf("screen/title", "screen/help") == "Help", file("title"));
+    assert(file("title").canFind(`"showScreen"`) && file("title").canFind("content://@ui:help"));
+    assert(picked(flowButtonIdentifier) == "Help (help)" && picked(flowActionIdentifier) == "Show help");
+    assert(canvas.edge == canvas.line("screen/title", "screen/help"));
+    const connected = file("title");
+
+    // The next line asks for the button, which can be a new one.
+    canvas.connect("screen/title", "session/active");
+    assert(file("title") == connected && ui.texts[flowDetailsIdentifier].canFind("Playing"));
+    pick(flowButtonIdentifier, "New button: Playing");
+    assert(canvas.labelOf("screen/title", "session/active") == "New game", file("title"));
+    assert(ui.visible[flowAdviceIdentifier] && ui.texts[flowAdviceIdentifier].length != 0);
+
+    // The text of a button is changed beside it, and a step back undoes one edit at a time.
+    ui.texts[flowTextIdentifier] = "Play";
+    UiEvent left;
+    left.kind = UiEventKind.focusLost;
+    left.controlIdentifier = flowTextIdentifier;
+    controller.onUiEvent(left);
+    assert(canvas.labelOf("screen/title", "session/active") == "Play");
+    assert(controller.undo() && canvas.labelOf("screen/title", "session/active") == "New game");
+    assert(controller.undo() && file("title") == connected && canvas.line("screen/title", "session/active") == size_t.max);
+    assert(controller.redo() && controller.redo() && canvas.labelOf("screen/title", "session/active") == "Play");
+
+    // The end of a line moves to another step. The file changes, and the button stays.
+    addScreen("credits");
+    canvas.listener.flowEdgeChosen(canvas.line("screen/title", "screen/help"));
+    assert(picked(flowButtonIdentifier) == "Help (help)");
+    canvas.listener.flowEdgeMoved(canvas.line("screen/title", "screen/help"), canvas.at("screen/credits"));
+    assert(canvas.line("screen/title", "screen/help") == size_t.max);
+    assert(canvas.labelOf("screen/title", "screen/credits") == "Help");
+
+    // Any built-in action can be chosen, with its target, and removed.
+    pick(flowActionIdentifier, "Push overlay…");
+    pick(flowTargetIdentifier, "help");
+    assert(file("title").canFind(`"pushOverlay"`) && canvas.labelOf("screen/title", "screen/help") == "Help");
+    pick(flowActionStepIdentifier, "Add an action");
+    pick(flowActionIdentifier, "Call tour.start");
+    assert(file("title").canFind(`"start"`));
+    controller.flow().finish();
+    size_t scripted = canvas.line("screen/title", "session/paused");
+    assert(scripted != size_t.max && !canvas.edges[scripted].movable);
+
+    // A line from a script stays where it is and opens its code.
+    string before = file("title");
+    canvas.listener.flowEdgeMoved(scripted, canvas.at("screen/credits"));
+    assert(file("title") == before);
+    canvas.listener.flowEdgeChosen(scripted);
+    assert(ui.visible[scriptPageIdentifier] && ui.texts[scriptEditorIdentifier].canFind("session_pause"));
+    controller.onUiEvent(buttonEvent(scriptFlowIdentifier));
+
+    canvas.listener.flowNodeChosen(canvas.at("screen/title"));
+    pick(flowButtonIdentifier, "Help (help)");
+    controller.onUiEvent(buttonEvent(flowRemoveIdentifier));
+    assert(canvas.line("screen/title", "screen/help") == size_t.max && !file("title").canFind("pushOverlay"));
+    controller.onUiEvent(buttonEvent(flowRemoveIdentifier));
+    assert(canvas.line("screen/title", "session/paused") == size_t.max && !file("title").canFind("handler"));
+    assert(canvas.labelOf("screen/title", "session/active") == "Play");
+
+    // The UI Designer has the same file open, and what it changes is in the graph.
+    controller.onUiEvent(buttonEvent(flowOpenIdentifier));
+    assert(ui.visible[designerPageIdentifier] && controller.openInterface().path.canFind("title.json"));
+    size_t play = controller.openInterface().findIdentifier("new-game");
+    assert(play != size_t.max && controller.openInterface().text(play) == "Play");
+    controller.canvasSelected(play);
+    ui.texts[designerTextField] = "Start";
+    left.controlIdentifier = designerTextField;
+    controller.onUiEvent(left);
+    assert(file("title").canFind("Start"));
+    controller.onUiEvent(buttonEvent(moduleScriptIdentifier));
+    assert(canvas.labelOf("screen/title", "session/active") == "Start");
+
+    // Moved steps stay, new ones find free ground, and nothing of the game changes.
+    string[string] sources;
+    foreach (entry; dirEntries(game, SpanMode.depth))
+    {
+        if (entry.isFile && !entry.name.canFind(".bluelava"))
+        {
+            sources[entry.name] = readText(entry.name);
+        }
+    }
+    canvas.listener.flowNodeMoved(canvas.at("screen/help"), 900, -300);
+    foreach (name, text; sources)
+    {
+        assert(readText(name) == text, name);
+    }
+    assert(canvas.graph.nodes[canvas.at("screen/help")].x == 900 && ui.enabled[flowArrangeIdentifier]);
+    assert(FlowNotes.load(game).places["screen/help"] == [900.0, -300.0]);
+    addScreen("extra");
+    assert(canvas.graph.nodes[canvas.at("screen/help")].y == -300);
+    foreach (index, ref node; canvas.graph.nodes)
+    {
+        foreach (ref other; canvas.graph.nodes[index + 1 .. $])
+        {
+            assert(node.x + 184 <= other.x || other.x + 184 <= node.x || node.y + 56 <= other.y ||
+                other.y + 56 <= node.y, node.id ~ " lies on " ~ other.id);
+        }
+    }
+    {
+        auto again = new DesignerController(new FakeUi, new FakeRunner(), "/bin/bluelavacli",
+            new ProjectCatalog(buildPath(root, "settings.json"), root));
+        auto second = new FakeFlowCanvas;
+        again.attachFlowCanvas(second);
+        again.startup(project);
+        again.onUiEvent(buttonEvent(moduleScriptIdentifier));
+        again.flow().finish();
+        assert(second.graph.nodes[second.at("screen/help")].x == 900);
+    }
+    controller.onUiEvent(buttonEvent(flowArrangeIdentifier));
+    assert(canvas.graph.nodes[canvas.at("screen/help")].x != 900 && !ui.enabled[flowArrangeIdentifier]);
+    assert(controller.undo() && canvas.graph.nodes[canvas.at("screen/help")].x == 900);
+
+    // Undoing everything leaves the files as they were. Edits of the UI Designer stay its own.
+    while (controller.undo())
+    {
+    }
+    assert(file("title").canFind("Start"), "an edit of the UI Designer is undone there");
+    assert(!exists(buildPath(game, "ui", "extra.json")));
+}
+
+// The Flow Editor: pages are switched by lines between them, and the author corrects what was concluded.
+unittest
+{
+    string root = scratchDirectory("flow-pages");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "project");
+    writeBareProject(project, "flow", "Flow");
+    string game = buildPath(project, "project", "game");
+    mkdirRecurse(buildPath(game, "ui"));
+    write(buildPath(game, "manifest.json"), `{"identifier":"flow","title":"Flow"}`);
+    string path = buildPath(game, "ui", "menu.json");
+    write(path, `{"identifier":"menu","root":{"kind":"column","identifier":"root","children":[` ~
+        `{"kind":"column","identifier":"main","children":[{"kind":"button","identifier":"go","text":"Go"}]},` ~
+        `{"kind":"column","identifier":"more","visible":false,"children":[` ~
+        `{"kind":"button","identifier":"return","text":"Return"}]},` ~
+        `{"kind":"modal","identifier":"ask","modal":{"title":"Sure?"},"children":[` ~
+        `{"kind":"button","identifier":"yes","text":"Yes"}]}]}}`);
+
+    auto ui = new FakeUi();
+    auto controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli",
+        new ProjectCatalog(buildPath(root, "settings.json"), root));
+    auto canvas = new FakeFlowCanvas;
+    controller.attachFlowCanvas(canvas);
+    controller.startup(project);
+    scope (exit) controller.flow().stop();
+    void pick(string list, size_t item)
+    {
+        UiEvent event;
+        event.kind = UiEventKind.dropdownSelectionChanged;
+        event.controlIdentifier = list;
+        event.itemId = item;
+        controller.onUiEvent(event);
+    }
+    string[] steps(string button)
+    {
+        string error;
+        auto document = InterfaceDocument.load(path, error);
+        string[] found;
+        foreach (index; 0 .. document.buttonActionCount(document.findIdentifier(button)))
+        {
+            found ~= document.buttonAction(document.findIdentifier(button), index).label();
+        }
+        return found;
+    }
+
+    controller.onUiEvent(buttonEvent(moduleScriptIdentifier));
+    controller.flow().finish();
+    enum main = "page/menu/main";
+    enum more = "page/menu/more";
+    enum ask = "dialog/menu/ask";
+    canvas.connect(main, more);
+    pick(flowButtonIdentifier, 2);
+    assert(steps("go") == ["Show element: more", "Hide element: main"], steps("go").to!string);
+    assert(canvas.labelOf(main, more) == "Go");
+
+    // The page stays open behind a dialog, so it is no longer closed.
+    canvas.listener.flowEdgeMoved(canvas.line(main, more), canvas.at(ask));
+    assert(steps("go") == ["Show element: ask"], steps("go").to!string);
+    assert(canvas.labelOf(main, ask) == "Go" && canvas.line(main, more) == size_t.max);
+    canvas.connect(ask, more);
+    pick(flowButtonIdentifier, 2);
+    assert(steps("yes") == ["Show element: more", "Hide element: ask"], steps("yes").to!string);
+    assert(canvas.labelOf(ask, more) == "Yes");
+
+    // No page after all: its button belongs to the screen, and the graph says so until it is undone.
+    canvas.listener.flowNodeChosen(canvas.at(more));
+    assert(ui.texts[flowDetailsIdentifier].canFind("concluded"));
+    size_t item;
+    foreach (index, label; ui.dropdownLabels[flowPagesIdentifier])
+    {
+        item = label.canFind("more is a page") ? index + 1 : item;
+    }
+    pick(flowPagesIdentifier, item);
+    assert(canvas.graph.find(more) == size_t.max && canvas.graph.find(main) != size_t.max);
+    assert(readText(buildPath(game, ".bluelava", "flow.json")).canFind(`"more": false`));
+    assert(controller.undo() && canvas.graph.find(more) != size_t.max);
 }
 
 

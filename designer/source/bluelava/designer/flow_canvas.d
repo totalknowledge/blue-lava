@@ -2,8 +2,9 @@
 // Copyright (c) 2026 Bryan Patrick Coleman
 
 /// The Flow Editor's canvas. It draws the graph into an offscreen Sulfur target that a label in the page
-/// shows, and a transparent pane above the label takes the pointer: dragging moves the view, the wheel
-/// scales it, and a click chooses a step or a line.
+/// shows, and a transparent pane above the label takes the pointer: dragging moves the view or a step, the
+/// wheel scales it, a click chooses a step or a line, and dragging from the dot below a step or at the end of
+/// the chosen line connects steps.
 module bluelava.designer.flow_canvas;
 
 import bluelava.core.context : EngineContext;
@@ -26,6 +27,18 @@ private enum double mostScale = 2.5;
 /// Below this, names would be too small to read.
 private enum double readableScale = 0.72;
 private enum double margin = 32;
+/// How close to a dot the pointer has to be, and how large dots are, in units of the graph.
+private enum double dotReach = 12;
+private enum double dotRadius = 6;
+
+private enum Drag
+{
+    none,
+    view,
+    node,
+    connection,
+    edge,
+}
 
 final class SulfurFlowCanvas : FlowCanvas
 {
@@ -56,8 +69,13 @@ final class SulfurFlowCanvas : FlowCanvas
     private FlowView view;
     private bool wantStart;
 
-    private bool pressing;
+    private Drag drag;
     private bool dragging;
+    /// The node or line being dragged, and where the pointer is in the graph.
+    private size_t dragged = size_t.max;
+    private string draggedId;
+    private double pointerX = 0;
+    private double pointerY = 0;
     private double pressX = 0;
     private double pressY = 0;
     private double pressLeft = 0;
@@ -110,6 +128,22 @@ final class SulfurFlowCanvas : FlowCanvas
 
     void show(FlowGraph graph, FlowEdge[] edges, size_t node, size_t edge, const bool[] found)
     {
+        // A node that is being moved is drawn in another place than the page knows.
+        graph.nodes = graph.nodes.dup;
+        if (drag == Drag.node || drag == Drag.connection)
+        {
+            dragged = graph.find(draggedId);
+            drag = dragged == size_t.max ? Drag.none : drag;
+        }
+        else if (drag == Drag.edge)
+        {
+            drag = Drag.none;
+        }
+        if (drag == Drag.node && dragging)
+        {
+            graph.nodes[dragged].x = pressLeft + pointerX - pressX;
+            graph.nodes[dragged].y = pressTop + pointerY - pressY;
+        }
         this.graph = graph;
         this.edges = edges;
         this.node = node;
@@ -320,9 +354,11 @@ final class SulfurFlowCanvas : FlowCanvas
         {
             taken ~= FlowBox(place.x, place.y, flowNodeWidth, flowNodeHeight);
         }
+        size_t aim = dragging && (drag == Drag.connection || drag == Drag.edge) ?
+            flowNodeAt(graph, pointerX, pointerY) : size_t.max;
         foreach (index, ref place; graph.nodes)
         {
-            drawNode(target, index);
+            drawNode(target, index, index == aim);
         }
         if (view.scale > 0.45)
         {
@@ -331,7 +367,59 @@ final class SulfurFlowCanvas : FlowCanvas
                 drawLabel(target, index, taken);
             }
         }
+        drawDots(target);
         drawLegend(target, height);
+    }
+
+    /// The dots to drag from, and the line that is being drawn.
+    private void drawDots(sulfur_graphics_target* target)
+    {
+        auto white = rgba(0.94f, 0.95f, 0.97f, 1);
+        if (dragging && (drag == Drag.connection || drag == Drag.edge))
+        {
+            const double[2] start = drag == Drag.edge ? flowCurve(graph, edges[dragged])[0] : connectionDot(dragged);
+            line(target, view.toScreenX(start[0]), view.toScreenY(start[1]), view.toScreenX(pointerX),
+                view.toScreenY(pointerY), 2.4f, white);
+            drawArrow(target, view.toScreenX(start[0]), view.toScreenY(start[1]), view.toScreenX(pointerX),
+                view.toScreenY(pointerY), white);
+        }
+        if (view.scale < 0.3)
+        {
+            return;
+        }
+        foreach (index, ref place; graph.nodes)
+        {
+            if (flowLeadsOn(place))
+            {
+                drawDot(target, connectionDot(index), index == node ? white : nodeColor(place.kind));
+            }
+        }
+        if (edge < edges.length && edges[edge].movable)
+        {
+            drawDot(target, flowCurve(graph, edges[edge])[$ - 1], white);
+        }
+    }
+
+    private void drawDot(sulfur_graphics_target* target, const double[2] place, sulfur_graphics_color color)
+    {
+        float radius = cast(float) (dotRadius * view.scale);
+        float x = cast(float) view.toScreenX(place[0]), y = cast(float) view.toScreenY(place[1]);
+        cast(void) sulfur_graphics_fill_rounded_rect(target, x - radius, y - radius, 2 * radius, 2 * radius, radius, color);
+        radius *= 0.55f;
+        cast(void) sulfur_graphics_fill_rounded_rect(target, x - radius, y - radius, 2 * radius, 2 * radius, radius,
+            rgba(0.10f, 0.11f, 0.13f, 1));
+    }
+
+    /// Where a new line from the node starts: the middle of its lower side.
+    private double[2] connectionDot(size_t index) const
+    {
+        return [graph.nodes[index].x + flowNodeWidth / 2, graph.nodes[index].y + flowNodeHeight];
+    }
+
+    private bool near(const double[2] dot, double x, double y) const
+    {
+        double dx = dot[0] - x, dy = dot[1] - y;
+        return dx * dx + dy * dy <= dotReach * dotReach;
     }
 
     private bool isFaded(size_t index) const
@@ -450,7 +538,7 @@ final class SulfurFlowCanvas : FlowCanvas
         }
     }
 
-    private void drawNode(sulfur_graphics_target* target, size_t index)
+    private void drawNode(sulfur_graphics_target* target, size_t index, bool aimed)
     {
         const place = graph.nodes[index];
         float scale = cast(float) view.scale;
@@ -463,7 +551,7 @@ final class SulfurFlowCanvas : FlowCanvas
         float alpha = isFaded(index) ? 0.35f : 1;
         auto color = nodeColor(place.kind);
         color.alpha = alpha;
-        bool chosen = index == node;
+        bool chosen = index == node || aimed;
         float border = chosen ? 3 : 1.2f;
         auto edgeColor = chosen ? rgba(1, 1, 1, alpha) : color;
         float radius = 7 * scale;
@@ -625,39 +713,23 @@ final class SulfurFlowCanvas : FlowCanvas
                 }
                 result.consumed = true;
                 result.capture = true;
-                pressing = true;
-                dragging = false;
-                pressX = x;
-                pressY = y;
-                pressLeft = view.left;
-                pressTop = view.top;
+                press(x, y);
                 return;
             case sulfur_input_event_kind.SULFUR_INPUT_POINTER_MOVED:
-                if (!pressing)
+                if (drag == Drag.none)
                 {
                     return;
                 }
                 result.consumed = true;
-                double dx = x - pressX, dy = y - pressY;
-                dragging = dragging || dx * dx + dy * dy > 16;
-                if (dragging)
-                {
-                    view.left = pressLeft - dx / view.scale;
-                    view.top = pressTop - dy / view.scale;
-                    redraw();
-                }
+                move(x, y);
                 return;
             case sulfur_input_event_kind.SULFUR_INPUT_BUTTON_RELEASED:
-                if (event.control_index != leftButton || !pressing)
+                if (event.control_index != leftButton || drag == Drag.none)
                 {
                     return;
                 }
                 result.consumed = true;
-                pressing = false;
-                if (!dragging)
-                {
-                    click(x, y);
-                }
+                release(x, y);
                 return;
             case sulfur_input_event_kind.SULFUR_INPUT_SCROLLED:
             {
@@ -673,6 +745,108 @@ final class SulfurFlowCanvas : FlowCanvas
             }
             default:
                 return;
+        }
+    }
+
+    private void press(double x, double y)
+    {
+        pointerX = view.left + x / view.scale;
+        pointerY = view.top + y / view.scale;
+        dragging = false;
+        drag = Drag.view;
+        pressX = x;
+        pressY = y;
+        pressLeft = view.left;
+        pressTop = view.top;
+        if (edge < edges.length && edges[edge].movable && near(flowCurve(graph, edges[edge])[$ - 1], pointerX, pointerY))
+        {
+            drag = Drag.edge;
+            dragged = edge;
+            return;
+        }
+        foreach (index, ref place; graph.nodes)
+        {
+            if (view.scale >= 0.3 && flowLeadsOn(place) && near(connectionDot(index), pointerX, pointerY))
+            {
+                drag = Drag.connection;
+                dragged = index;
+                draggedId = place.id;
+                return;
+            }
+        }
+        size_t hit = flowNodeAt(graph, pointerX, pointerY);
+        if (hit != size_t.max)
+        {
+            drag = Drag.node;
+            dragged = hit;
+            draggedId = graph.nodes[hit].id;
+            pressX = pointerX;
+            pressY = pointerY;
+            pressLeft = graph.nodes[hit].x;
+            pressTop = graph.nodes[hit].y;
+        }
+    }
+
+    private void move(double x, double y)
+    {
+        double graphX = view.left + x / view.scale, graphY = view.top + y / view.scale;
+        double dx = drag == Drag.view ? x - pressX : (graphX - pointerX) * view.scale;
+        double dy = drag == Drag.view ? y - pressY : (graphY - pointerY) * view.scale;
+        if (!dragging && dx * dx + dy * dy <= 16)
+        {
+            return;
+        }
+        dragging = true;
+        if (drag == Drag.view)
+        {
+            view.left = pressLeft - dx / view.scale;
+            view.top = pressTop - dy / view.scale;
+        }
+        else
+        {
+            pointerX = graphX;
+            pointerY = graphY;
+        }
+        if (drag == Drag.node)
+        {
+            graph.nodes[dragged].x = pressLeft + pointerX - pressX;
+            graph.nodes[dragged].y = pressTop + pointerY - pressY;
+        }
+        redraw();
+    }
+
+    private void release(double x, double y)
+    {
+        Drag done = drag;
+        drag = Drag.none;
+        if (!dragging)
+        {
+            click(x, y);
+            return;
+        }
+        dragging = false;
+        redraw();
+        if (listener is null || done == Drag.view)
+        {
+            return;
+        }
+        if (done == Drag.node)
+        {
+            listener.flowNodeMoved(dragged, graph.nodes[dragged].x, graph.nodes[dragged].y);
+            return;
+        }
+        size_t aim = flowNodeAt(graph, view.left + x / view.scale, view.top + y / view.scale);
+        if (aim == size_t.max)
+        {
+            return;
+        }
+        if (done == Drag.connection)
+        {
+            listener.flowConnected(dragged, aim);
+        }
+        else
+        {
+            listener.flowEdgeMoved(dragged, aim);
         }
     }
 
