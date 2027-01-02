@@ -683,6 +683,7 @@ final class FlowPanel : FlowCanvasListener
         if (!replaceAction(document, row, step, made, partOf(graph.nodes[graph.find(chosen)]), error))
         {
             editing.say(error);
+            showGraph();
             return;
         }
         chosenEdge = null;
@@ -739,6 +740,8 @@ final class FlowPanel : FlowCanvasListener
         {
             return;
         }
+        // The list shows the new choice already, also when it turns out not to be possible.
+        filled.remove(identifier);
         commitFields();
         node = graph.find(chosen);
         const shownStep = graph.nodes[node];
@@ -756,7 +759,6 @@ final class FlowPanel : FlowCanvasListener
             {
                 chosen = "screen/" ~ screen;
             }
-            filled.remove(flowPagesIdentifier);
             saveNotes(page ? "Show " ~ parts[index - 1] ~ " as no page" : "Show " ~ parts[index - 1] ~ " as a page");
             return;
         }
@@ -820,7 +822,6 @@ final class FlowPanel : FlowCanvasListener
             string[] options = editing.targets(document, made.kind, labels);
             if (options.length == 0)
             {
-                filled.remove(flowActionIdentifier);
                 showGraph();
                 editing.say("The project has nothing to choose for " ~ made.label() ~ " yet.");
                 return;
