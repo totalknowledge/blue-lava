@@ -284,6 +284,8 @@ function on_init() {
         encoded + "%" + byte.toString(16).padStart(2, "0"), ""));
     const difficulties = Function('"use strict";\n' + aiSource + '\nreturn difficulties;')();
     menu = api.ui_find_interface("chess-menu");
+    // Playing only the status screen from Designer leaves the menu out.
+    if (!Number(menu)) return;
     api.ui_dropdown_set_items(control("difficulty"), difficulties.map(difficulty => ({
         id: difficulty.depth,
         label: difficulty.name + " · Estimated Elo " + difficulty.elo
@@ -322,6 +324,7 @@ function on_init() {
 }
 
 function on_update() {
+    if (!Number(menu)) return;
     if (splash) {
         keyPresses.length = 0;
         if (Number(api.cutscene_state(splash)) < 2) return;

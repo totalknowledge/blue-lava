@@ -4213,7 +4213,10 @@ unittest
         {"localId": "crate", "name": "Crate", "components": [
             {"typeIdentifier": "bluelava.scene.mount", "properties": {"scene": "content://@scene:designer/box.x3d"}},
             {"typeIdentifier": "bluelava.scene.transform", "properties": {"authority": "gameplay", "translationY": 3}}],
-            "relationships": [{"name": "bluelava.scene.host", "targetLocalId": "world"}]}]}`);
+            "relationships": [{"name": "bluelava.scene.host", "targetLocalId": "world"}]},
+        {"localId": "walker", "name": "Walker", "components": [
+            {"typeIdentifier": "bluelava.physics.body", "properties": {"motion": 1, "y": 0.5}},
+            {"typeIdentifier": "bluelava.physics.collider", "properties": {"shape": 0, "radius": 0.5}}]}]}`);
 
     string error;
     auto projects = new ProjectCatalog(buildPath(root, "settings.json"), root);
@@ -4328,6 +4331,12 @@ unittest
     openDesigner();
     auto composition = readProjectComposition(project);
     assert(physicsProblems(composition).length == 0, physicsProblems(composition).to!string);
+
+    // Walker, a dynamic body without a transform, runs as it is. With a transform it needs physics authority.
+    assert(writeTransformAuthority(prefabPath, "crate", "gameplay", error), error);
+    assert(physicsProblems(readProjectComposition(project)).canFind!(problem =>
+        problem.canFind("Crate is a dynamic body")));
+    assert(writeTransformAuthority(prefabPath, "crate", "physics", error), error);
 
     // A collider with no body is reported before Run.
     selectRow("Crate");

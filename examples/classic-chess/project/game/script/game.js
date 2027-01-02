@@ -21,6 +21,7 @@ let viewSide;
 let gameOver;
 let statusInterface;
 let hud;
+let menuMissing = false;
 let computerWait = 0;
 let computerSearch = null;
 const transform = "bluelava.scene.transform";
@@ -56,6 +57,10 @@ const squareMarks = {
     "square-1": "1", "square-2": "2", "square-3": "3", "square-4": "4",
     "square-5": "5", "square-6": "6", "square-7": "7", "square-8": "8"
 };
+
+function showStatus(text) {
+    if (hud) api.ui_set_text(hud, text);
+}
 
 function readScript(reference, exports) {
     const bytes = new Uint8Array(api.resource_bytes(reference));
@@ -337,7 +342,7 @@ function updateStatus() {
     if (!canMove) status = check ? sideNames[1 - turn] + " wins by checkmate" : "Stalemate";
     else if (draw) status = "Draw by " + draw;
     else status = turn === viewSide ? sideNames[turn] + "'s Turn to Move" : sideNames[turn] + " is Thinking";
-    api.ui_set_text(hud, status + (check && !gameOver ? "  ·  Check" : ""));
+    showStatus(status + (check && !gameOver ? "  ·  Check" : ""));
 }
 
 function playMove(from, to) {
@@ -379,7 +384,10 @@ function on_init() {
     chessAi = readScript("game://@script:ai.js", "{ difficulties, chooseComputerMove }");
     createBoard = readScript("game://@script:board.js", "createBoard");
     statusInterface = api.ui_find_interface("chess-status");
-    hud = api.ui_interface_find(statusInterface, "status-text");
+    // Playing one screen from Designer leaves the other one out.
+    if (Number(statusInterface)) hud = api.ui_interface_find(statusInterface, "status-text");
+    menuMissing = !Number(api.ui_find_interface("chess-menu"));
+    if (menuMissing) showStatus(sideNames[0] + "'s Turn to Move");
 
     api.event_on("input_action", event => {
         if (Number(event.owner) !== 0) return;
@@ -407,7 +415,10 @@ function on_update() {
     if (state !== sessionState) {
         const previousState = sessionState;
         sessionState = state;
-        api.ui_interface_set_visible(statusInterface, Number(state === "active" || (state === "paused" && viewFailed)));
+        if (hud) {
+            api.ui_interface_set_visible(statusInterface,
+                Number(menuMissing || state === "active" || (state === "paused" && viewFailed)));
+        }
         if (previousState === "active" && state !== "active" && viewDirtyAt !== 0 && position) retainBoardView();
         if (state !== "active") {
             computerSearch = null;
@@ -444,7 +455,7 @@ function on_update() {
             initializeGame();
         } catch (error) {
             viewFailed = true;
-            api.ui_set_text(hud, String(error));
+            showStatus(String(error));
             api.session_pause();
         }
         return;
@@ -457,14 +468,14 @@ function on_update() {
             if (viewWait > 90) {
                 viewFailed = true;
                 viewArming = false;
-                api.ui_set_text(hud, String(error));
+                showStatus(String(error));
                 api.session_pause();
             }
             return;
         }
     }
     if (viewFailed) {
-        api.ui_set_text(hud, "The chessboard display could not be started.");
+        showStatus("The chessboard display could not be started.");
         api.session_pause();
         return;
     }
@@ -505,6 +516,6 @@ function on_update() {
     } catch (error) {
         computerSearch = null;
         computerWait = 0;
-        api.ui_set_text(hud, String(error));
+        showStatus(String(error));
     }
 }

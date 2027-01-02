@@ -2399,24 +2399,25 @@ string[] physicsProblems(const ProjectComposition composition)
             {
                 motion = cast(long) numberValue(properties, "motion", 1);
             }
-            string authority = gameplayTransformAuthority;
+            // Without a transform the body only has its own pose, which scripts read. Nothing competes to move it.
             if (hasTransform)
             {
+                string authority = gameplayTransformAuthority;
                 auto saved = composition.nodes[transform].properties;
                 auto value = saved.type == JSONType.object ? "authority" in saved : null;
                 if (value !is null && value.type == JSONType.string)
                 {
                     authority = value.str;
                 }
-            }
-            if (motion == cast(long) PhysicsMotion.dynamicBody && authority != physicsTransformAuthority)
-            {
-                problems ~= node.name ~ " is a dynamic body, so its transform authority must be physics.";
-            }
-            if (motion == cast(long) PhysicsMotion.staticBody && authority == physicsTransformAuthority)
-            {
-                problems ~= node.name ~
-                    " is a static body with physics authority; keep gameplay authority so the Domain Modeler can still move it.";
+                if (motion == cast(long) PhysicsMotion.dynamicBody && authority != physicsTransformAuthority)
+                {
+                    problems ~= node.name ~ " is a dynamic body, so its transform authority must be physics.";
+                }
+                if (motion == cast(long) PhysicsMotion.staticBody && authority == physicsTransformAuthority)
+                {
+                    problems ~= node.name ~
+                        " is a static body with physics authority; keep gameplay authority so the Domain Modeler can still move it.";
+                }
             }
         }
     }

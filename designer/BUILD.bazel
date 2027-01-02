@@ -265,7 +265,7 @@ d_test(
     ],
     data = [
         ":windows_runtime_dlls",
-        "//:classic_chess",
+        "//:examples",
         "//resources:builtin",
         "//tools:glslc",
         "//tools:spirv-val",

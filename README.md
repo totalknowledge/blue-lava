@@ -375,7 +375,7 @@ The development CLI accepts one domain ID or UI definition ID per run. For examp
 ./bin/bluelavacli run examples/platformer
 ```
 
-The Player starts the persistent menu domains and the requested gameplay domain with its prefabs. A screen uses its startup instance or definition and any domains named by its bindings. Give the screen a `domainIdentifier` when its controls depend on a level. Interface playtests require a window. Choose a domain instead if the same interface has multiple startup instances. Playtest targets cannot be combined with save restoration or `--new-game`.
+The Player starts the persistent menu domains and the requested gameplay domain with its prefabs. Screens that belong to no domain open first, as in a normal launch, so the scripts of a level can find them as they start. A screen uses its startup instance or definition and any domains named by its bindings. Give the screen a `domainIdentifier` when its controls depend on a level. Interface playtests require a window. Choose a domain instead if the same interface has multiple startup instances. Playtest targets cannot be combined with save restoration or `--new-game`.
 
 ### Run a local multiplayer test
 
