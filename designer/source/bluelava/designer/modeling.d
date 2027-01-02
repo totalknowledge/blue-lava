@@ -32,6 +32,44 @@ enum GizmoTool
     scale,
 }
 
+/// Snapping of Move and Rotate drags in the Domain Modeler's viewport. It is an editor preference that only
+/// shapes a drag: nothing about it is stored in a project, and with a toggle off that drag is continuous.
+struct SnapSettings
+{
+    bool grid;
+    bool angle;
+    /// Distance between grid lines in world units.
+    double gridSize = 1;
+    /// Degrees between the angles a drag stops at.
+    double angleStep = 15;
+
+    static bool validStep(double step)
+    {
+        import std.math : isFinite;
+        return isFinite(step) && step > 0;
+    }
+
+    /// How far a drag goes that would go `amount` without snapping. Move brings `pivot`, the selection pivot's
+    /// world coordinate on the dragged axis, to a multiple of the grid size. Rotate turns from where the
+    /// drag began in whole steps, in radians.
+    double apply(GizmoTool tool, double pivot, double amount) const
+    {
+        import std.math : PI, isFinite, round;
+        if (amount == 0)
+            return 0;
+        double snapped = amount;
+        if (tool == GizmoTool.move && grid)
+            snapped = round((pivot + amount) / gridSize) * gridSize - pivot;
+        else if (tool == GizmoTool.rotate && angle)
+        {
+            double step = angleStep * PI / 180;
+            snapped = round(amount / step) * step;
+        }
+        // A step too small to count in leaves the drag continuous.
+        return isFinite(snapped) ? snapped : amount;
+    }
+}
+
 /// Placement of one entity, in the coordinates of its node's parent.
 struct EntityTransform
 {
@@ -400,6 +438,8 @@ interface DomainViewport
     void setTransform(size_t node, EntityTransform transform);
     void setName(size_t node, string name);
     void setTool(GizmoTool tool);
+    /// How later drags snap. A drag in progress keeps the settings it started with.
+    void setSnapping(SnapSettings settings);
     void frameSelection();
     void setNaturalScrolling(bool natural);
     /// How 2D or 3D the view is, from 0 (2D) to 1 (3D).

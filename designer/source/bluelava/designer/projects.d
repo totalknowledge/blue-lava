@@ -7,7 +7,7 @@ import bluelava.designer.room;
 
 import bluelava.designer.tiles : TileMap;
 
-import bluelava.designer.modeling : PreviewAudio;
+import bluelava.designer.modeling : PreviewAudio, SnapSettings;
 import bluelava.designer.timeline : timelineId;
 
 import std.algorithm.iteration : filter;
@@ -69,6 +69,7 @@ final class ProjectCatalog
     private string loadFailure;
     private string settingsFailure;
     private bool naturalScroll;
+    private SnapSettings snapSettings;
     private bool autoOpenProject = true;
     private string toolDirectories;
     private uint windowWidth;
@@ -133,6 +134,23 @@ final class ProjectCatalog
             return;
         }
         naturalScroll = enabled;
+        saveSettings();
+    }
+
+    /// How drags in the Domain Modeler's viewport snap. Both kinds of snapping start off.
+    SnapSettings snapping() const
+    {
+        return snapSettings;
+    }
+
+    void setSnapping(SnapSettings settings)
+    {
+        if (snapSettings == settings || !SnapSettings.validStep(settings.gridSize) ||
+            !SnapSettings.validStep(settings.angleStep))
+        {
+            return;
+        }
+        snapSettings = settings;
         saveSettings();
     }
 
@@ -932,6 +950,16 @@ final class ProjectCatalog
                 naturalScroll = false;
             }
         }
+        if (auto snap = "snapping" in root)
+        {
+            if (snap.type == JSONType.object)
+            {
+                snapSettings.grid = jsonFlag(*snap, "grid", false);
+                snapSettings.angle = jsonFlag(*snap, "angle", false);
+                snapSettings.gridSize = snapStep(*snap, "gridSize", snapSettings.gridSize);
+                snapSettings.angleStep = snapStep(*snap, "angleStep", snapSettings.angleStep);
+            }
+        }
         toolDirectories = jsonText(root, "packagingTools", "").strip;
         if (auto window = "window" in root)
         {
@@ -988,6 +1016,18 @@ final class ProjectCatalog
         }
     }
 
+    private static double snapStep(const JSONValue snap, string key, double fallback)
+    {
+        auto value = key in snap;
+        if (value is null)
+        {
+            return fallback;
+        }
+        double step = value.type == JSONType.float_ ? value.floating : value.type == JSONType.integer ?
+            value.integer : value.type == JSONType.uinteger ? value.uinteger : 0;
+        return SnapSettings.validStep(step) ? step : fallback;
+    }
+
     private static uint windowExtent(const JSONValue window, string key)
     {
         auto value = key in window;
@@ -1042,6 +1082,12 @@ final class ProjectCatalog
             }
             root["openProjectOnNewAdd"] = JSONValue(autoOpenProject);
             root["naturalScrolling"] = JSONValue(naturalScroll);
+            JSONValue snap = JSONValue(string[string].init);
+            snap["grid"] = JSONValue(snapSettings.grid);
+            snap["gridSize"] = JSONValue(snapSettings.gridSize);
+            snap["angle"] = JSONValue(snapSettings.angle);
+            snap["angleStep"] = JSONValue(snapSettings.angleStep);
+            root["snapping"] = snap;
             if (toolDirectories.length != 0)
             {
                 root["packagingTools"] = JSONValue(toolDirectories);

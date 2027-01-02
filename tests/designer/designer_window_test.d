@@ -636,6 +636,195 @@ private void resizeControls(ref Fixture fixture, DesignerController controller, 
     fixture.settle("resizing controls");
 }
 
+/// Drags one and two boxes by the Move and Rotate handles with snapping on and off. The names of the snapping
+/// controls are text here because tools/designer_frame_times.py builds this file against older sources too.
+private void snapDrags(ref Fixture fixture, DesignerController controller, string game)
+{
+    import bluelava.designer.modeling : ViewportCommand;
+    import std.algorithm.searching : canFind;
+    import std.file : readText;
+    import std.json : JSONType, JSONValue, parseJSON;
+    import std.math : PI, abs, round, sin, tan;
+    enum snapGrid = "designer.modeler.snap.grid", gridSize = "designer.modeler.snap.grid-size";
+    enum snapAngle = "designer.modeler.snap.angle", angleStep = "designer.modeler.snap.angle-step";
+    immutable file = buildPath(game, "prefab", "room.json");
+    immutable room = readText(file);
+
+    string box(string id, string place)
+    {
+        return `{"localId":"` ~ id ~ `","name":"` ~ id ~ `","components":[{"typeIdentifier":"bluelava.scene.mount",` ~
+            `"properties":{"scene":"content://@scene:box.x3d"}},{"typeIdentifier":"bluelava.scene.transform",` ~
+            `"properties":{"authority":"gameplay",` ~ place ~ `}}],` ~
+            `"relationships":[{"name":"bluelava.scene.host","targetLocalId":"box"}]}`;
+    }
+    void setView(double value)
+    {
+        UiEvent slide;
+        slide.kind = UiEventKind.sliderValueChanged;
+        slide.controlIdentifier = modelerDimensionIdentifier;
+        slide.value = value;
+        controller.onUiEvent(slide);
+        fixture.run(5);
+    }
+    string label(string identifier)
+    {
+        string text;
+        assert(fixture.ui.text(fixture.find(identifier), text) == UiStatus.success);
+        return text;
+    }
+    size_t rowOf(string name)
+    {
+        foreach (row; 0 .. 40)
+        {
+            controller.viewportPick([row], false, false);
+            if (label(modelerEntityIdentifier) == name)
+                return row;
+        }
+        assert(false, name);
+    }
+    /// A saved transform property of each box.
+    double[2] saved(string property, double unset = 0)
+    {
+        double[2] values;
+        foreach (index, entity; parseJSON(readText(file))["entities"].array[1 .. 3])
+        {
+            auto value = property in entity["components"].array[1]["properties"];
+            values[index] = value is null ? unset :
+                value.type == JSONType.integer ? value.integer : value.floating;
+        }
+        return values;
+    }
+    bool near(double a, double b)
+    {
+        return abs(a - b) < 1e-9;
+    }
+    bool onGrid(double value, double step)
+    {
+        return near(value, round(value / step) * step);
+    }
+    /// Presses this far right of the center of the view, where the pivot is, and drags.
+    void drag(double from, double x)
+    {
+        fixture.point(modelerSurfaceIdentifier, from, 0);
+        fixture.button(leftButton, true);
+        foreach (step; 1 .. 5)
+        {
+            fixture.point(modelerSurfaceIdentifier, from + x * step / 4, 0);
+            fixture.run(2);
+        }
+        fixture.button(leftButton, false);
+        fixture.run(5);
+    }
+    void toggle(string identifier)
+    {
+        fixture.click(identifier);
+        fixture.run(3);
+    }
+    void type(string identifier, string text)
+    {
+        fixture.click(identifier);
+        fixture.run(3);
+        assert(fixture.ui.setText(fixture.find(identifier), text) == UiStatus.success);
+        fixture.run(3);
+    }
+    void expectOneStep(string before)
+    {
+        immutable after = readText(file);
+        assert(after != before, "the drag was not saved: " ~ label(statusIdentifier));
+        assert(controller.undo() && readText(file) == before, "the drag took more than one undo");
+        assert(controller.redo() && readText(file) == after);
+        fixture.run(5);
+    }
+
+    write(file, `{"identifier":"room","displayName":"Room","entities":[` ~
+        `{"localId":"box","name":"Box","components":[{"typeIdentifier":"bluelava.scene.instance",` ~
+        `"properties":{"scene":"content://@scene:box.x3d"}}]},` ~
+        box("left", `"translationX":0.3,"translationY":-0.4`) ~ "," ~
+        box("right", `"translationX":1.5,"translationY":0.7,"translationZ":0.25`) ~ `]}`);
+    controller.viewportCommand(ViewportCommand.reloadScene);
+    fixture.settle("loading the boxes");
+    setView(0);
+    immutable left = rowOf("left"), right = rowOf("right");
+    controller.viewportPick([left, right], false, false);
+    fixture.run(5);
+    fixture.click(modelerFrameIdentifier);
+    fixture.click(modelerMoveToolIdentifier);
+    fixture.run(5);
+
+    // Without snapping, a drag goes wherever the pointer does.
+    string before = readText(file);
+    drag(60, 97);
+    auto x = saved("translationX");
+    assert(near(x[1] - x[0], 1.2) && !onGrid((x[0] + x[1]) / 2, 0.25), x.to!string);
+    expectOneStep(before);
+
+    // Turning snapping on moves nothing. Pressing the handle takes the size that is still being typed.
+    before = readText(file);
+    toggle(snapGrid);
+    type(gridSize, "0.25");
+    assert(readText(file) == before);
+    immutable y = saved("translationY"), z = saved("translationZ");
+    controller.viewportPick([left, right], false, false);
+    fixture.click(modelerFrameIdentifier);
+    fixture.run(5);
+    type(gridSize, "0.75");
+    drag(60, 80);
+    x = saved("translationX");
+    assert(near(x[1] - x[0], 1.2) && onGrid((x[0] + x[1]) / 2, 0.75), x.to!string);
+    assert(saved("translationY") == y && saved("translationZ") == z);
+    expectOneStep(before);
+
+    // One entity, to the negative side.
+    controller.viewportPick([left], false, false);
+    fixture.click(modelerFrameIdentifier);
+    fixture.run(5);
+    immutable rightBefore = saved("translationX")[1];
+    drag(60, -400);
+    fixture.click(modelerFrameIdentifier);
+    fixture.run(5);
+    before = readText(file);
+    drag(60, -400);
+    x = saved("translationX");
+    assert(x[0] < 0 && onGrid(x[0], 0.75) && x[1] == rightBefore, x.to!string);
+    expectOneStep(before);
+
+    // Rotation turns in its own steps, around the pivot, while the grid does not apply to it.
+    controller.viewportPick([left, right], false, false);
+    fixture.click(modelerFrameIdentifier);
+    fixture.click(modelerRotateToolIdentifier);
+    toggle(snapAngle);
+    type(angleStep, "22.5");
+    double paneX, paneY, width, height;
+    assert((cast(UiControlGeometry) fixture.ui).controlBounds(fixture.find(modelerSurfaceIdentifier), paneX, paneY,
+        width, height) == UiStatus.success);
+    immutable ring = height * 0.18 / (2 * tan(PI / 8));
+    before = readText(file);
+    immutable start = saved("translationX");
+    drag(ring, 70);
+    foreach (turn; saved("rotationZ"))
+        assert(near(turn, sin(PI / 8)), turn.to!string);
+    x = saved("translationX");
+    assert(near(x[0] + x[1], start[0] + start[1]) && x != start);
+    expectOneStep(before);
+
+    // Off again, the rotation is continuous while the grid stays on.
+    assert(controller.undo());
+    fixture.run(5);
+    toggle(snapAngle);
+    controller.viewportPick([left, right], false, false);
+    fixture.run(5);
+    drag(ring, 70);
+    foreach (turn; saved("rotationZ"))
+        assert(near(turn, sin(0.35)), turn.to!string);
+
+    toggle(snapGrid);
+    fixture.click(modelerSelectToolIdentifier);
+    write(file, room);
+    controller.viewportCommand(ViewportCommand.reloadScene);
+    setView(100);
+    fixture.settle("snapped drags");
+}
+
 /// Whether a control is still selected in the UI Designer.
 private bool controlSelected(ref Fixture fixture)
 {
@@ -852,6 +1041,8 @@ unittest
     fixture.expectIdle("The game camera");
     fixture.expectView("saving a scene file", { write(buildPath(game, "scene", "box.x3d"), boxScene("0 1 0")); }, 400);
     fixture.click(modelerGameCameraIdentifier);
+    static if (__traits(compiles, modelerSnapGridIdentifier))
+        snapDrags(fixture, controller, game);
     paintLargeMap(fixture, controller, game);
 }
 

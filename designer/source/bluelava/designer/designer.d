@@ -1382,6 +1382,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         {
             viewport.setListener(this);
             viewport.setTool(activeTool);
+            viewport.setSnapping(projects.snapping());
             viewport.setNaturalScrolling(projects.naturalScrolling());
             viewport.setDimension(modelerView);
             viewport.showGameFrame(gameCameraShown ? selectedGameFrame() : GameFrame.init);
@@ -1415,6 +1416,7 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
         cast(void) ui.setNaturalScrolling(projects.naturalScrolling());
         setChecked(openProjectOnNewAddIdentifier, projects.openProjectOnNewAdd());
         setChecked(naturalScrollingIdentifier, projects.naturalScrolling());
+        showSnapping();
         setField(packagingToolsIdentifier, projects.packagingToolDirectories());
         if (!opened)
         {
@@ -1588,6 +1590,10 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
             {
                 viewport.setNaturalScrolling(enabled);
             }
+            return;
+        }
+        if (handleSnapEvent(event))
+        {
             return;
         }
         if (!applyingFields && (event.kind == UiEventKind.focusLost || event.kind == UiEventKind.activated) &&
@@ -9411,6 +9417,86 @@ final class DesignerController : UiEventListener, InputListener, DomainViewportL
                 return true;
             default: return false;
         }
+    }
+
+    /// The snapping toggles and steps of the viewport's tools. They are preferences, so they touch neither
+    /// the project nor its edit history.
+    private bool handleSnapEvent(const UiEvent event)
+    {
+        SnapSettings settings = projects.snapping();
+        bool grid = event.controlIdentifier == modelerSnapGridIdentifier ||
+            event.controlIdentifier == modelerSnapGridSizeIdentifier;
+        if (!grid && event.controlIdentifier != modelerSnapAngleIdentifier &&
+            event.controlIdentifier != modelerSnapAngleStepIdentifier)
+        {
+            return false;
+        }
+        if (event.kind == UiEventKind.checkboxChanged)
+        {
+            (grid ? settings.grid : settings.angle) = event.value == 1;
+        }
+        else if ((event.kind == UiEventKind.focusLost || event.kind == UiEventKind.activated) &&
+            (event.controlIdentifier == modelerSnapGridSizeIdentifier ||
+            event.controlIdentifier == modelerSnapAngleStepIdentifier))
+        {
+            import std.conv : ConvException, to;
+
+            double step;
+            try
+            {
+                step = fieldText(event.controlIdentifier).strip.to!double;
+            }
+            catch (ConvException)
+            {
+            }
+            if (!SnapSettings.validStep(step))
+            {
+                showSnapping();
+                showStatus(grid ? "The grid size must be a number above 0." :
+                    "The angle increment must be a number of degrees above 0.");
+                return true;
+            }
+            (grid ? settings.gridSize : settings.angleStep) = step;
+        }
+        else
+        {
+            return true;
+        }
+        if (settings == projects.snapping())
+        {
+            showSnapping();
+            return true;
+        }
+        projects.setSnapping(settings);
+        if (viewport !is null)
+        {
+            viewport.setSnapping(settings);
+        }
+        showSnapping();
+        if (projects.settingsWarning().length != 0)
+        {
+            showStatus(projects.settingsWarning());
+        }
+        else if (grid)
+        {
+            showStatus(settings.grid ? "Moves snap to a grid of " ~ completeNumber(settings.gridSize) ~ " units." :
+                "Grid snapping is off. Moves are continuous.");
+        }
+        else
+        {
+            showStatus(settings.angle ? "Rotation snaps to steps of " ~ completeNumber(settings.angleStep) ~
+                " degrees." : "Angle snapping is off. Rotation is continuous.");
+        }
+        return true;
+    }
+
+    private void showSnapping()
+    {
+        SnapSettings settings = projects.snapping();
+        setChecked(modelerSnapGridIdentifier, settings.grid);
+        setChecked(modelerSnapAngleIdentifier, settings.angle);
+        setField(modelerSnapGridSizeIdentifier, completeNumber(settings.gridSize));
+        setField(modelerSnapAngleStepIdentifier, completeNumber(settings.angleStep));
     }
 
     private void chooseTool(GizmoTool tool)

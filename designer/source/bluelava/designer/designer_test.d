@@ -3059,6 +3059,152 @@ unittest
     assert(selectionRoot(1, nodes, &parent) && !selectionRoot(3, nodes, &parent));
 }
 
+// A snapped Move brings the selection pivot to the grid, and a snapped Rotate turns in whole steps. Each can be
+// off on its own, which leaves that drag continuous.
+unittest
+{
+    import bluelava.designer.modeling : EntityTransform, GizmoTool, SnapSettings, groupTransform;
+    import std.math : PI, isClose;
+
+    SnapSettings snap;
+    assert(!snap.grid && !snap.angle);
+    assert(snap.apply(GizmoTool.move, 0.3, 0.123) == 0.123 && snap.apply(GizmoTool.rotate, 0, 0.123) == 0.123);
+
+    snap.grid = true;
+    snap.gridSize = 0.25;
+    assert(isClose(0.3 + snap.apply(GizmoTool.move, 0.3, 0.3), 0.5));
+    assert(isClose(0.3 + snap.apply(GizmoTool.move, 0.3, -1.0), -0.75));
+    assert(isClose(-0.3 + snap.apply(GizmoTool.move, -0.3, -0.1), -0.5));
+    assert(snap.apply(GizmoTool.move, 0.3, 0) == 0);
+    assert(snap.apply(GizmoTool.rotate, 0.3, 0.123) == 0.123 && snap.apply(GizmoTool.scale, 0.3, 0.123) == 0.123);
+
+    snap.grid = false;
+    snap.angle = true;
+    snap.angleStep = 22.5;
+    assert(isClose(snap.apply(GizmoTool.rotate, 7, 0.5), PI / 8));
+    assert(isClose(snap.apply(GizmoTool.rotate, 7, -0.7), -PI / 4));
+    assert(snap.apply(GizmoTool.rotate, 7, 0.1) == 0);
+    assert(snap.apply(GizmoTool.move, 0.3, 0.123) == 0.123);
+
+    // A step too small to count in does not lose the entity.
+    snap.grid = true;
+    snap.gridSize = double.min_normal;
+    assert(snap.apply(GizmoTool.move, 0.3, 0.123) == 0.123);
+    foreach (step; [0.0, -1, double.nan, double.infinity])
+        assert(!SnapSettings.validStep(step));
+
+    // A group keeps its arrangement, and only the dragged axis of the pivot lands on the grid.
+    snap.gridSize = 0.5;
+    EntityTransform[2] group;
+    group[0].translation = [0.3, 0.1, 0];
+    group[1].translation = [1.5, 0.7, 2];
+    double[3] pivot = [0.9, 0.4, 1];
+    double amount = snap.apply(GizmoTool.move, pivot[0], -1.2);
+    double[3][2] moved;
+    foreach (index, pose; group)
+        moved[index] = groupTransform(pose, pose.translation, pivot, GizmoTool.move, 0, amount).translation;
+    assert(isClose((moved[0][0] + moved[1][0]) / 2, -0.5) && isClose(moved[1][0] - moved[0][0], 1.2));
+    foreach (index, pose; group)
+        assert(moved[index][1 .. 3] == pose.translation[1 .. 3]);
+}
+
+// The snapping toggles and steps reach the viewport and survive a restart. Setting them, or typing something that
+// is not a step, changes neither the project nor its edit history.
+unittest
+{
+    import bluelava.designer.modeling : DomainViewport, SnapSettings;
+
+    static final class SnapViewport : BlackHole!DomainViewport
+    {
+        SnapSettings settings;
+
+        override void setSnapping(SnapSettings value)
+        {
+            settings = value;
+        }
+    }
+
+    string root = scratchDirectory("modeler-snapping");
+    scope (exit) rmdirRecurse(root);
+    string project = buildPath(root, "trench");
+    writeBareProject(project, "trench", "Trench");
+    string game = buildPath(project, "project", "game");
+    string prefabPath = buildPath(game, "prefab", "trench.json");
+    mkdirRecurse(buildPath(game, "prefab"));
+    write(buildPath(game, "manifest.json"), `{"identifier": "trench", "title": "Trench",
+        "startupDomains": [{"identifier": "deep", "name": "Deep"}],
+        "startupInstances": [{"domainIdentifier": "deep", "prefabIdentifier": "trench"}]}`);
+    write(prefabPath, `{"identifier": "trench", "entities": [{"localId": "rock", "name": "Rock", "components": [
+        {"typeIdentifier": "bluelava.scene.transform", "properties": {"translationX": 0.3}}]}]}`);
+    immutable before = readText(prefabPath);
+    immutable settingsPath = buildPath(root, "settings.json");
+
+    FakeUi ui;
+    DesignerController controller;
+    SnapViewport viewport;
+    void open()
+    {
+        ui = new FakeUi();
+        controller = new DesignerController(ui, new FakeRunner(), "/bin/bluelavacli",
+            new ProjectCatalog(settingsPath, root));
+        viewport = new SnapViewport;
+        controller.attachViewport(viewport);
+        controller.startup(project);
+        controller.onUiEvent(buttonEvent(moduleModelerIdentifier));
+    }
+    void toggle(string identifier, bool on)
+    {
+        UiEvent event;
+        event.kind = UiEventKind.checkboxChanged;
+        event.controlIdentifier = identifier;
+        event.value = on ? 1 : 0;
+        controller.onUiEvent(event);
+    }
+    void enter(string identifier, string text)
+    {
+        ui.texts[identifier] = text;
+        UiEvent left;
+        left.kind = UiEventKind.focusLost;
+        left.controlIdentifier = identifier;
+        controller.onUiEvent(left);
+    }
+
+    open();
+    assert(viewport.settings == SnapSettings.init);
+    assert(ui.values[modelerSnapGridIdentifier] == 0 && ui.values[modelerSnapAngleIdentifier] == 0);
+    assert(ui.texts[modelerSnapGridSizeIdentifier] == "1" && ui.texts[modelerSnapAngleStepIdentifier] == "15");
+
+    toggle(modelerSnapGridIdentifier, true);
+    assert(viewport.settings == SnapSettings(true, false, 1, 15));
+    enter(modelerSnapGridSizeIdentifier, " 0.125 ");
+    enter(modelerSnapAngleStepIdentifier, "22.5");
+    assert(viewport.settings == SnapSettings(true, false, 0.125, 22.5));
+    assert(ui.texts[modelerSnapGridSizeIdentifier] == "0.125");
+    foreach (text; ["", "0", "-2", "nan", "inf", "1e999", "wide", "1 2"])
+    {
+        enter(modelerSnapGridSizeIdentifier, text);
+        assert(ui.texts[modelerSnapGridSizeIdentifier] == "0.125", text);
+        assert(ui.texts[statusIdentifier].canFind("grid size must be"), text);
+        enter(modelerSnapAngleStepIdentifier, text);
+        assert(ui.texts[modelerSnapAngleStepIdentifier] == "22.5", text);
+        assert(ui.texts[statusIdentifier].canFind("angle increment must be"), text);
+    }
+    assert(viewport.settings == SnapSettings(true, false, 0.125, 22.5));
+    toggle(modelerSnapAngleIdentifier, true);
+    toggle(modelerSnapGridIdentifier, false);
+    assert(viewport.settings == SnapSettings(false, true, 0.125, 22.5));
+    assert(readText(prefabPath) == before && !controller.undo());
+
+    open();
+    assert(viewport.settings == SnapSettings(false, true, 0.125, 22.5));
+    assert(ui.values[modelerSnapGridIdentifier] == 0 && ui.values[modelerSnapAngleIdentifier] == 1);
+    assert(ui.texts[modelerSnapGridSizeIdentifier] == "0.125" && ui.texts[modelerSnapAngleStepIdentifier] == "22.5");
+
+    // Steps that cannot be used are read as the usual ones.
+    write(settingsPath, `{"snapping": {"grid": true, "gridSize": 0, "angle": "yes", "angleStep": 30}}`);
+    assert(new ProjectCatalog(settingsPath, root).snapping() == SnapSettings(true, false, 1, 30));
+}
+
 // Color in the Property Inspector gives one of several identical objects a color of its own. It is a
 // component of that entity alone, survives reopening, can be undone, and is removed again to show the
 // shared material.
@@ -5459,8 +5605,11 @@ unittest
         "designer.modeler.game-camera.row", "designer.modeler.game-frame.row", "designer.modeler.tools",
         "designer.modeler.actions"], order.to!string);
     const(UiControlDescription)* viewport = findDescription(root, "designer.modeler.viewport");
-    assert(viewport.children.length == 2 && viewport.children[0].identifier == modelerSurfaceIdentifier);
-    assert(viewport.children[1].identifier == timelinePanel && !viewport.children[1].visible);
+    assert(viewport.children.length == 3 && viewport.children[1].identifier == modelerSurfaceIdentifier);
+    assert(viewport.children[2].identifier == timelinePanel && !viewport.children[2].visible);
+    // Snapping is above the viewport, where a long Property Inspector cannot push it out of the window.
+    assert(findDescription(viewport.children[0], modelerSnapGridIdentifier) !is null &&
+        findDescription(viewport.children[0], modelerSnapAngleStepIdentifier) !is null);
 }
 
 // The UI Designer's model of an interface file: edits keep every other member and its place.

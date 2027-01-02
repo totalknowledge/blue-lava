@@ -383,6 +383,11 @@ enum modelerMoveToolIdentifier = "designer.modeler.tool.move";
 enum modelerRotateToolIdentifier = "designer.modeler.tool.rotate";
 enum modelerRoomToolIdentifier = "designer.modeler.tool.room";
 enum modelerScaleToolIdentifier = "designer.modeler.tool.scale";
+/// Snapping of Move and Rotate drags: a toggle and an editable step for each.
+enum modelerSnapGridIdentifier = "designer.modeler.snap.grid";
+enum modelerSnapGridSizeIdentifier = "designer.modeler.snap.grid-size";
+enum modelerSnapAngleIdentifier = "designer.modeler.snap.angle";
+enum modelerSnapAngleStepIdentifier = "designer.modeler.snap.angle-step";
 enum modelerFrameIdentifier = "designer.modeler.frame";
 /// The Domain Modeler's view slider, from 0 (2D) to 100 (3D).
 enum modelerDimensionIdentifier = "designer.modeler.dimension";
@@ -1336,7 +1341,7 @@ private UiControlDescription modelerPage()
         kind: UiControlKind.column,
         identifier: "designer.modeler.viewport",
         placement: fill(),
-        children: [surface, timelineControls()],
+        children: [snapToolbar(), surface, timelineControls()],
     };
     UiControlDescription entityName = {
         kind: UiControlKind.textField,
@@ -2434,6 +2439,53 @@ private UiControlDescription inspectorRow(string labelText, UiControlDescription
         children: [label] ~ inputs,
     };
     return row;
+}
+
+/// The toolbar above the viewport: for each kind of snapping a toggle and its step.
+private UiControlDescription snapToolbar()
+{
+    UiControlDescription[] snapping(string toggleIdentifier, string toggleText, double toggleWidth,
+        string stepIdentifier, string stepName, string step, string unit, double unitWidth)
+    {
+        UiControlDescription toggle = checkbox(toggleIdentifier, toggleText);
+        toggle.minWidth = toggleWidth;
+        toggle.maxWidth = toggleWidth;
+        compactField(toggle);
+        UiControlDescription input = {
+            kind: UiControlKind.textField,
+            identifier: stepIdentifier,
+            text: step,
+            accessibilityName: stepName,
+            minWidth: 64,
+            maxWidth: 64,
+        };
+        compactField(input);
+        UiControlDescription unitLabel = {
+            kind: UiControlKind.label,
+            text: unit,
+            minWidth: unitWidth,
+            maxWidth: unitWidth,
+        };
+        inspectorLabel(unitLabel, 22);
+        auto controls = [toggle, input, unitLabel];
+        foreach (ref control; controls)
+        {
+            control.placement.vertical = UiAlignment.center;
+        }
+        return controls;
+    }
+    UiControlDescription toolbar = {
+        kind: UiControlKind.row,
+        identifier: "designer.modeler.viewport.toolbar",
+        gap: 4,
+        padding: 2,
+        placement: UiPlacement(UiSize(UiSizeMode.fill, 1)),
+        children: snapping(modelerSnapGridIdentifier, "Snap to grid", 108, modelerSnapGridSizeIdentifier,
+            "Grid size in world units", "1", "units", 52) ~
+            snapping(modelerSnapAngleIdentifier, "Snap angle", 112, modelerSnapAngleStepIdentifier,
+            "Angle increment in degrees", "15", "degrees", 64),
+    };
+    return toolbar;
 }
 
 /// A Property Inspector row for one vector: three narrow fields, each after its axis letter.
